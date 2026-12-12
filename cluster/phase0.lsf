@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_p0
+#BSUB -n 1
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+set -eo pipefail
+umask 027
+: "${LSB_JOBID:?submit via bsub}"
+root=/gss1/home/radishlab6014/workstation/TEBoundAudit
+cd -- "${LS_SUBCWD:?missing LSF working directory}"
+[[ "$PWD" == "$root"/runs/p0.* && -f inventory.py && ! -e EXIT_CODE ]]
+exec 3>&1
+finish() {
+    local rc=$?
+    trap - EXIT
+    set +e
+    printf '%s\n' "$rc" > EXIT_CODE
+    find . -maxdepth 1 -type f ! -name SHA256SUMS.txt ! -name '*.out' ! -name '*.err' -print0 |
+        LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS.txt || rc=80
+    sha256sum -c --quiet SHA256SUMS.txt || rc=81
+    printf 'job=%s host=%s rc=%s dir=%s\n' "$LSB_JOBID" "$(hostname)" "$rc" "$PWD" >&3
+    exit "$rc"
+}
+trap finish EXIT
+exec >run.log 2>&1
+printf 'started=%s job=%s queue=%s slots=%s\n' "$(date -Is)" "$LSB_JOBID" "$LSB_QUEUE" "$LSB_DJOB_NUMPROC"
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUTF8=1
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+source "$HOME/anaconda3/etc/profile.d/conda.sh"
+conda activate "$HOME/anaconda3/envs/liftoff_lb"
+set -u
+[[ "$CONDA_PREFIX" == "$HOME/anaconda3/envs/liftoff_lb" ]]
+[[ "$(command -v python)" == "$CONDA_PREFIX/bin/python" ]]
+python -u inventory.py
+printf 'finished=%s\n' "$(date -Is)"
