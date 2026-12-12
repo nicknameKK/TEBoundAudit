@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_p2_pack
+#BSUB -n 2
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+source "${LS_SUBCWD:?}/cluster/phase2_env.sh"
+[[ "$LSB_DJOB_NUMPROC" == 2 && "$key" == pack ]]
+[[ ! -e SHA256SUMS.txt && ! -e ../"$(basename "$PWD")".tar.gz ]]
+if [[ ! -e review ]]; then
+    python -u post/chr_review.py --out review
+fi
+for d in scan domains project/part* evidence result review assets; do
+    if [[ -d "$d" ]]; then (cd "$d" && sha256sum -c --quiet SHA256SUMS.txt); fi
+done
+sha256sum -c INPUT_LOCK.sha256
+python -u post/finish_chr.py
+name=$(basename "$PWD")
+echo "Archive $(date -Is)"
+find . -type f ! -path ./SHA256SUMS.txt ! -path "./$LSB_JOBID.out" ! -path "./$LSB_JOBID.err" \
+    ! -path "./$log.log" ! -path "./$log.exit" -print0 |
+    LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+sha256sum --quiet -c SHA256SUMS.txt
+(cd .. && tar --exclude="$name/$LSB_JOBID.out" --exclude="$name/$LSB_JOBID.err" \
+    --exclude="$name/$log.log" --exclude="$name/$log.exit" -cf - "$name" | gzip -1 > "$name.tar.gz"
+ sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+ ls -lh "$name.tar.gz")
+wc -l SHA256SUMS.txt
