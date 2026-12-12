@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_a5_Chr1
+#BSUB -n 12
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+source "${LS_SUBCWD:?}/cluster/a5_env.sh"
+[[ "$LSB_DJOB_NUMPROC" == 12 ]]
+[[ "$key" =~ ^Chr[1-9]$ && -f GATE_PASS ]]
+sha256sum --quiet -c INPUT_LOCK.sha256
+sha256sum --quiet -c RUNNER.sha256
+(cd strand && sha256sum --quiet -c SHA256SUMS.txt)
+mkdir -p "$key"
+cd "$key"
+start_stage() { echo "stage $(date -Is) $1"; }
+verified() {
+    [[ -f "$1/SHA256SUMS.txt" ]] && (cd "$1" && sha256sum --quiet -c SHA256SUMS.txt)
+}
+host=(--proteins "$prep/clean_host.faa" --provenance "$prep/provenance.json" --miniprot "$mp")
+start_stage scan
+if ! verified scan; then
+    cli scan-loci --seqid "$key" --fasta "$rg/LB.fa" --genes "$rg/LB_final.evm.gff3" \
+        --te "$repeats" --species "Raphanus sativus" --assembly NAU-RG --sample RG --out scan
+fi
+wc -l scan/{events,models,excluded,rejected_models}.tsv
+start_stage domains
+if ! verified domains; then
+    python -u "$run/cluster/chr_domains.py" --scan scan --config "$run/config/defaults.toml" --out domains
+fi
+verified domains
+if [[ "$key" == Chr1 ]]; then
+    start_stage locked_projection
+    cmp scan/scan.json "$pilot/scan/scan.json"
+    cmp "$prior/config/defaults.toml" "$run/config/defaults.toml"
+    verified "$prior/refined"
+    if [[ ! -e refined ]]; then cp -r "$prior/refined" refined; fi
+    cmp "$prior/refined/SHA256SUMS.txt" refined/SHA256SUMS.txt
+    cp "$pilot/project/shards.json" parent_shards.json
+    printf '%s\n' "$pilot/project" "$prior/refined" > reused_paths.txt
+else
+    start_stage project
+    mkdir -p project
+    printf '%s\n' '{"shards":["part000","part001","part002"]}' > project/shards.json
+    pids=()
+    for i in 0 1 2; do
+        part="project/part00$i"
+        if ! verified "$part"; then
+            cli project --scan scan "${host[@]}" --threads 3 --shard-index "$i" --shard-count 3 \
+                --recheck-empty --out "$part" > "$part.stdout" 2>&1 &
+            pids+=($!)
+        fi
+    done
+    rc=0
+    for pid in "${pids[@]}"; do wait "$pid" || rc=1; done
+    [[ "$rc" -eq 0 ]]
+    start_stage refine
+    if ! verified refined; then
+        cli refine --scan scan --project project --out refined --reproject "${host[@]}" --threads 12
+    fi
+fi
+verified refined
+wc -l refined/{events,models,reprojection,gene_ownership,excluded}.tsv
+for arm in A B; do
+    start_stage "$arm"
+    workers=1
+    extra=()
+    if [[ "$arm" == B ]]; then
+        workers=10
+        extra=(--libraries "$run/strand/libraries.tsv")
+    fi
+    if ! verified "$arm/evidence"; then
+        cli audit-evidence --scan refined --project refined --workers "$workers" \
+          --domains domains/viridiplantae.domtblout --domains domains/tir.domtblout \
+          "${extra[@]}" --out "$arm/evidence"
+    fi
+    if ! verified "$arm/result"; then
+        cli triage --evidence "$arm/evidence" "${extra[@]}" --out "$arm/result"
+    fi
+    verified "$arm/result"
+    wc -l "$arm/result/audit.tsv" "$arm/evidence/sample_support.tsv"
+done
+python -u "$run/cluster/a5_check.py" "$run" "$key" "$prior"
+start_stage complete
+touch SUCCESS
