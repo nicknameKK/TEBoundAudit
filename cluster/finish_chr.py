@@ -4,7 +4,7 @@ Compute-node postflight only. This does not import the classifier, change any
 predictions, or measure accuracy on unlabeled real events.
 """
 import csv
-from collections import Counter, defaultdict
+from collections import Counter
 from datetime import datetime
 import hashlib
 import json
@@ -65,7 +65,7 @@ def jobs():
                         lsf_turnaround_s=field("Turnaround time"),cpu_s=field("CPU time"),
                         observed_peak_mb=field("Max Memory")))
     write("LSF_RESOURCES.tsv",resources)
-    a = [r for r in resources if r["task"] != "assets"]
+    a = [r for r in resources if r["task"] not in ("assets","review")]
     def span(steps):
         return (max(datetime.fromisoformat(r["end"]) for r in steps)-
                 min(datetime.fromisoformat(r["start"]) for r in steps)).total_seconds()
@@ -155,7 +155,7 @@ def main():
                 config_sha256=sha("config/defaults.toml"),runtime=jobs(),**reconcile())
     refs = {}
     for f in (list(Path(".").glob("*/INPUT_MANIFEST.tsv"))+list(Path("project").glob("*/INPUT_MANIFEST.tsv"))):
-        if f.parent.name=="assets":
+        if f.parent.name in ("assets","qualification"):
             continue
         for entry in read(f):
             fname = Path(entry["path"]).resolve()

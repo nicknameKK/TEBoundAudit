@@ -8,10 +8,13 @@
 source "${LS_SUBCWD:?}/cluster/phase2_env.sh"
 [[ "$LSB_DJOB_NUMPROC" == 2 && "$key" == pack ]]
 [[ ! -e SHA256SUMS.txt && ! -e ../"$(basename "$PWD")".tar.gz ]]
+if [[ -e assets && ! -e qualification ]]; then
+    python -u post/qualify_assets.py
+fi
 if [[ ! -e review ]]; then
     python -u post/chr_review.py --out review
 fi
-for d in scan domains project/part* evidence result review assets; do
+for d in scan domains project/part* evidence result review assets qualification; do
     if [[ -d "$d" ]]; then (cd "$d" && sha256sum -c --quiet SHA256SUMS.txt); fi
 done
 sha256sum -c INPUT_LOCK.sha256
