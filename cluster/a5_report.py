@@ -3,7 +3,7 @@ from pathlib import Path
 import sys
 import json
 import csv
-from collections import Counter
+from collections import Counter, defaultdict
 
 root=Path(sys.argv[1])
 gen=root/"genome"
@@ -78,6 +78,45 @@ tab_r=md(["恢复草案","全部","导出","受限未导出","基线未标记","
 tab_top=md(["基因","结构候选","达标文库","代表文库","新接头片段","跨界片段","替代前片段","新增 TE bp"],
            [(genes(r),r["recovery_candidate"],int(r["passing"]),r["representative_sample"],vector(r,"novel_reads"),
             vector(r,"crossing_reads"),vector(r,"original_reads"),int(r["draft_added_te_bp"])) for r in kept[:10]])
+reviews=[]
+for chrom in allstats["chromosomes"]:
+    samples=defaultdict(list)
+    for row in read(chrom+"/B/result/draft_support.tsv"):
+        samples[row["event_id"]].append(row)
+    for dr in read(chrom+"/B/result/draft_review.tsv"):
+        if dr["fix_id"]==".":
+            continue
+        batch=samples[dr["event_id"]]
+        assert len({s["sample"] for s in batch})==len(batch)==13
+        changed=json.loads(dr["draft_novel_introns0"])
+        matrix=[json.loads(s["novel_reads"]) for s in batch]
+        original=[json.loads(s["original_reads"]) for s in batch]
+        lost=int(dr["draft_lost_bp"])
+        assert all(len(vec)==len(changed) for vec in matrix)
+        reviews.append(dict(seqid=chrom,event_id=dr["event_id"],gene_ids=dr["gene_ids"],
+                   label=dr["label"],fix_id=dr["fix_id"],draft_review=dr["draft_review"],
+                   split_subtype=dr["split_subtype"],draft_added_bp=dr["draft_added_bp"],
+                   draft_lost_bp=lost,added_te_bp=dr["draft_added_te_bp"],
+                   new_junctions=len(changed),novel_reads_all_zero=bool(changed and not any(map(any,matrix))),
+                   maximum_per_new_junction=[max(nums) for nums in zip(*matrix)],
+                   maximum_per_replaced_junction=[max(nums) for nums in zip(*original)],
+                   samples_meeting_evidence=sum(s["supported"]=="true" for s in batch),
+                   competing_original_samples=sum("competing_original_splice" in json.loads(s["limitations"]) for s in batch),
+                   evidence_flags=dr["evidence_flags"]))
+assert len(reviews)==counts["B_drafts"]
+reviews.sort(key=lambda r:(-r["draft_lost_bp"],r["event_id"]))
+review_path=gen/"PROPOSAL_REVIEW.tsv"
+with review_path.open("x",encoding="utf8",newline="") as f:
+    w=csv.DictWriter(f,fieldnames=list(reviews[0]),delimiter="\t",lineterminator="\n")
+    w.writeheader()
+    for row in reviews:
+        w.writerow({k:v if isinstance(v,str) else json.dumps(v,separators=(",",":")) for k,v in row.items()})
+review_path.chmod(0o444)
+limits=Counter(r["draft_review"] for r in reviews)
+risk=[r for r in reviews if r["draft_lost_bp"]>0 and r["novel_reads_all_zero"]]
+table_risk=md(["基因","审查状态","未保留原 CDS bp","新增接头数","原接头竞争样本数"],
+              [("/".join(json.loads(r["gene_ids"])),r["draft_review"],r["draft_lost_bp"],
+                r["new_junctions"],r["competing_original_samples"]) for r in risk[:8]])
 tab_te=md(["B 组类别或人工队列","事件","涉及基因","基线拟清除","基线未标记"],
           [(k,v["events"],v["genes"],v["proposed_removal"],v["not_flagged"]) for k,v in t["te_review"].items()])
 review=t["te_review"]["partial_mask_rexdb"]
@@ -138,6 +177,14 @@ A 弃权率 {counts["A_abstention_rate"]:.2%}，B 弃权率 {counts["B_abstentio
 独立脚本使用 A 组 GFF3、原 CDS、明确重复和窗口序列重新构建候选，再直接解析 BAM 的 CIGAR。抽检 {ind["events"]} 个事件、{ind["rows"]} 个事件与样本组合，覆盖 {len(ind["by_chromosome"])} 条染色体。8 项主要测量共核对 {ind["checks"]:,} 次，加上坐标、方向、竞争和状态共 {ind["all_checks"]:,} 次，差异 {ind["discrepancies"]}。抽检包含高排名、未导出和 Chr1 预先指定的对照，不能外推为全库准确率。
 
 [全部恢复清单](genome/topics/recovery.tsv) · [抽样依据](genome/recount/selection.tsv) · [独立逐样本计数](genome/recount/recount.tsv) · [差异清单](genome/recount/discrepancies.tsv)
+
+### 导出建议中的证据缺口
+
+B 组草案中 {limits['RNA_SUPPORTED_RECOVERY']} 份具有 RNA 支持恢复标签，{limits['HOLD_TE_OVERLAP']} 份暂缓，{limits['REVIEW_ONLY']} 份仅供审查。冻结的升级规则要求有新增明确 TE 编码碱基，未新增 TE 的草案即使部分文库达标也保留 REVIEW_ONLY。导出不代表批准修改。{len(risk)} 份草案同时涉及原 CDS 减少及新增接头在 13 份 BAM 中均为零，以下按原 CDS 减少量列出前八项。
+
+{table_risk}
+
+其中 {sum(r["competing_original_samples"]>0 for r in risk)} 份还存在原接头竞争，需优先核对原有异构体。未检出接头不能证明外显子不存在。[全部导出建议及其证据](genome/PROPOSAL_REVIEW.tsv)
 
 ## 5　吞并、纯 TE 和部分屏蔽人工复核
 
