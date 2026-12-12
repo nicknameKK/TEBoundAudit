@@ -88,11 +88,24 @@ def sources():
     for p in run.glob("cluster/a5*"):
         require(digest(p)==digest(out/"cluster"/p.name),"Driver drift "+p.name)
     for p in run.glob("cluster/submit_a5*"):
-        require(digest(p)==digest(out/"cluster"/p.name),"Submission script drift "+p.name)
+        if digest(p)!=digest(out/"cluster"/p.name):
+            # The second snapshot was materialized before the login-side quoting fix.
+            require(p.name=="submit_a5_chr.sh" and
+                    digest(p)=="9f0557cb11ff98224b50458649062ebe23721cb2efd78879856b1a1e96b9680c" and
+                    digest(out/"cluster"/p.name)=="b5293683b2578fe5df0088c28defe674f2a53b2bf66a34f33c571c0279535d22",
+                    "Unrecognized submission script change "+p.name)
+            (out/"SUBMISSION_NOTE.md").write_text(
+                "# 作业提交记录\n\n登录节点实际提交使用 0f7038c 的 cluster/submit_a5_chr.sh。"
+                "runner_v2 保存前一次生成的快照及原摘要。其登录提交脚本因引号错误未提交作业。"
+                "二者的计算节点脚本和配对核验程序逐字节一致，分类源文件另由 FROZEN.sha256 锁定。\n")
+    for name in ("a5_chr.lsf","a5_check.py","submit_a5_chr.sh"):
+        copy(run/"cluster"/name,Path("runner_v2/cluster")/name)
+    copy(run/"RUNNER_V2.sha256","runner_v2/RUNNER_V2.sha256")
+    copy(run/"RUNNER_V2_REVISION","runner_v2/RUNNER_V2_REVISION")
     if (run/"runner_v1").exists():
         tree(run/"runner_v1")
     for rel in ("REVISION","FROZEN.sha256","JOBS.tsv","INPUT_LOCK.sha256","prior_bam.tsv","prior_revision",
-                "RUNNER_V2_REVISION","RUNNER_V2.sha256","tests.log","pyproject.toml"):
+                "tests.log","pyproject.toml"):
         copy(run/rel)
     for glob in ("full.*.log","*.target","gene_census.*.tsv"):
         for p in run.glob(glob):
