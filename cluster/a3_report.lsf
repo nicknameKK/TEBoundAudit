@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_a3_report
+#BSUB -n 2
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+source "${LS_SUBCWD:?}/cluster/a3_env.sh"
+[[ "$LSB_DJOB_NUMPROC" == 2 && "$key" == report ]]
+name=$(basename "$PWD")
+[[ ! -e SHA256SUMS.txt && ! -e "../$name.tar.gz" ]]
+for d in refined strand A/evidence A/result B/evidence B/result "$pilot/result" "$pilot/scan" "$root/runs/check.efwjo3vv"; do
+    (cd "$d" && sha256sum --quiet -c SHA256SUMS.txt)
+done
+python -u post/a3_resources.py
+if [[ ! -e domains33 ]]; then
+    python -u post/profile_domains.py --pilot "$pilot" --out domains33
+fi
+(cd domains33 && sha256sum --quiet -c SHA256SUMS.txt)
+python -u post/a3_compare.py --pilot "$pilot" --out report
+(cd report && find . -type f ! -name SHA256SUMS.txt -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS.txt)
+echo "Archive $(date -Is)"
+find . -type f ! -path ./SHA256SUMS.txt ! -path "./$LSB_JOBID.out" ! -path "./$LSB_JOBID.err" \
+    ! -path "./$log.log" ! -path "./$log.exit" -print0 |
+    LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+sha256sum --quiet -c SHA256SUMS.txt
+(cd .. && tar --exclude="$name/$LSB_JOBID.out" --exclude="$name/$LSB_JOBID.err" \
+    --exclude="$name/$log.log" --exclude="$name/$log.exit" -cf - "$name" | gzip -1 > "$name.tar.gz"
+ sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+ ls -lh "$name.tar.gz")
+wc -l SHA256SUMS.txt
