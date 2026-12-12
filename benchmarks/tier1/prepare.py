@@ -476,7 +476,23 @@ def match_templates(models, hosts, host_genes, rejected, limit):
     return chosen
 
 
-def prepare(out, config_path):
+def divergence_panel(pool, n, seed, rejected):
+    """Secondary sensitivity panel. Never read predictions, projections or truth."""
+    primary = pool[:n]
+    blocked = {r["host_gene_id"] for r in primary}
+    ids = {r["gene_id"] for r in primary}
+    selected = []
+    for index, (lo,hi) in enumerate(((80,85),(85,90))):
+        eligible = [r for r in pool if lo <= 100*r["aa_identity"] < hi
+                    and r["host_gene_id"] not in blocked and r["gene_id"] not in ids]
+        eligible.sort(key=lambda r: digest(f'{seed}|{r["id"]}|{r["host_id"]}'))
+        selected.extend(eligible[:n//2 if index == 0 else n-n//2])
+    chosen = {r["id"] for r in selected}
+    rejected.extend((r["id"],r["gene_id"],"outside_sensitivity_panel") for r in pool if r["id"] not in chosen)
+    return selected
+
+
+def prepare(out, config_path, divergence=False):
     if not os.environ.get("LSB_JOBID") or int(os.environ.get("LSB_DJOB_NUMPROC", "0")) != 12:
         raise RuntimeError("submit preparation with bsub -n 12")
     if Path(os.environ.get("CONDA_PREFIX", "")).name != "liftoff_lb":
@@ -506,7 +522,13 @@ def prepare(out, config_path):
         rejected = []
         models = candidates(src, cfg, rejected)
         n = cfg["benchmark"]["events_per_scenario"]
-        pairs = match_templates(models, hosts, host_genes, rejected, max(20, n))
+        pairs = match_templates(models, hosts, host_genes, rejected, len(models) if divergence else max(20,n))
+        if divergence:
+            params.update(panel="additional_divergence", identity_bins=[[.80,.85],[.85,.90]],
+                          selection="seeded SHA256, half per bin, exclude all primary gene pairs")
+            write_json(out / "primary_id_exclusions.json",
+                       [{k:r[k] for k in ("id","gene_id","host_id","host_gene_id")} for r in pairs[:n]])
+            pairs = divergence_panel(pairs, n, cfg["benchmark"]["seed"], rejected)
         table(out / "excluded_templates.tsv", ["transcript_id", "gene_id", "reason"], rejected)
         params.update(eligible_rg_templates=len(models), selected=len(pairs),
                       exclusion_counts=dict(Counter(x[-1] for x in rejected)))
@@ -534,5 +556,6 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--out", required=True, type=Path)
     cli.add_argument("--config", required=True, type=Path)
+    cli.add_argument("--divergence",action="store_true")
     args = cli.parse_args()
-    prepare(args.out.absolute(), args.config)
+    prepare(args.out.absolute(), args.config, args.divergence)

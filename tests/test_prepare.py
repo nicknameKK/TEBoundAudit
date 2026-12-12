@@ -70,6 +70,14 @@ class PreparationTests(unittest.TestCase):
         self.assertFalse(reasons["C.2"])
         self.assertIn("unverified_source_link", reasons["missing"])
 
+    def test_divergence_panel_reproducibility(self):
+        rows = [dict(id=str(i), host_id=str(i), gene_id=str(i), host_gene_id=str(i),
+                     aa_identity=identity) for i, identity in enumerate([.82,.89,.80,.85,.84,.88,.90])]
+        x = prep.divergence_panel(rows,2,7,[])
+        self.assertEqual(len(x),2)
+        self.assertTrue(all(t["id"] not in {"0","1","6"} for t in x))
+        self.assertEqual(x,prep.divergence_panel(rows[:2]+rows[2:][::-1],2,7,[]))
+
     def test_sites_and_distinct_hosts(self):
         parts = [(0, 150, 0), (200, 350, 0), (400, 550, 0), (600, 753, 0)]
         config = {"homology": {"min_anchor_aa": 30},

@@ -86,6 +86,13 @@ def library(truth, cfg):
               and (pid not in keep or (seq == clean[pid] and row["domains_1based_inclusive"] in ("", "."))),
               "bad source row " + pid)
     chosen = load("prep/templates.json")[:cfg["events_per_scenario"]]
+    if Path("PANEL").exists():
+        excluded = load("prep/primary_id_exclusions.json")
+        check(all({r[k] for r in excluded}.isdisjoint(r[k] for r in chosen)
+                  for k in ("gene_id", "host_gene_id")), "primary-panel reuse")
+        check(sum(.80 <= t["aa_identity"] < .85 for t in chosen) == 5 and
+              sum(.85 <= t["aa_identity"] < .90 for t in chosen) == 5, "sensitivity strata")
+        REPORT["panel"] = "additional_divergence"
     identities = []
     strings = set(clean.values())
     for t in chosen:

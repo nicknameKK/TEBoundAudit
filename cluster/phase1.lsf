@@ -45,7 +45,11 @@ printf '{"kind":"SYNTHETIC_BENCHMARK","revision":"%s","job":"%s","queue":"%s","h
 python -m unittest discover -s tests -v > tests.log 2>&1 || { tail -60 tests.log; exit 1; }
 tail -4 tests.log
 echo "Prepare $(date -Is)"
-python -u benchmarks/tier1/prepare.py --config "$cfg" --out prep
+panel=()
+if [[ -e PANEL && "$(cat PANEL)" == additional_divergence ]]; then
+    panel=(--divergence)
+fi
+python -u benchmarks/tier1/prepare.py --config "$cfg" --out prep "${panel[@]}"
 cp prep/INPUT_MANIFEST.tsv INPUT_MANIFEST.tsv
 echo "Simulate $(date -Is)"
 python -u benchmarks/tier1/simulate.py --config "$cfg" --templates prep/templates.json --out sim
