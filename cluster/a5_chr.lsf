@@ -9,7 +9,8 @@ source "${LS_SUBCWD:?}/cluster/a5_env.sh"
 [[ "$LSB_DJOB_NUMPROC" == 12 ]]
 [[ "$key" =~ ^Chr[1-9]$ && -f GATE_PASS ]]
 sha256sum --quiet -c INPUT_LOCK.sha256
-sha256sum --quiet -c RUNNER.sha256
+sha256sum --quiet -c RUNNER_V2.sha256
+log="$run/$log"
 (cd strand && sha256sum --quiet -c SHA256SUMS.txt)
 mkdir -p "$key"
 cd "$key"
@@ -52,7 +53,9 @@ else
         fi
     done
     rc=0
-    for pid in "${pids[@]}"; do wait "$pid" || rc=1; done
+    if (( ${#pids[@]} )); then
+        for pid in "${pids[@]}"; do wait "$pid" || rc=1; done
+    fi
     [[ "$rc" -eq 0 ]]
     start_stage refine
     if ! verified refined; then
@@ -64,18 +67,18 @@ wc -l refined/{events,models,reprojection,gene_ownership,excluded}.tsv
 for arm in A B; do
     start_stage "$arm"
     workers=1
-    extra=()
+    set --
     if [[ "$arm" == B ]]; then
         workers=10
-        extra=(--libraries "$run/strand/libraries.tsv")
+        set -- --libraries "$run/strand/libraries.tsv"
     fi
     if ! verified "$arm/evidence"; then
         cli audit-evidence --scan refined --project refined --workers "$workers" \
           --domains domains/viridiplantae.domtblout --domains domains/tir.domtblout \
-          "${extra[@]}" --out "$arm/evidence"
+          "$@" --out "$arm/evidence"
     fi
     if ! verified "$arm/result"; then
-        cli triage --evidence "$arm/evidence" "${extra[@]}" --out "$arm/result"
+        cli triage --evidence "$arm/evidence" "$@" --out "$arm/result"
     fi
     verified "$arm/result"
     wc -l "$arm/result/audit.tsv" "$arm/evidence/sample_support.tsv"
