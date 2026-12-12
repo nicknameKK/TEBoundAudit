@@ -8,12 +8,14 @@
 
 ## 在集群上复算
 
-登录节点仅负责提交。已有运行目录不覆盖。以下入口创建新的 Git 快照，先验签配置，在 `normal` 单节点 12 核作业内激活 `liftoff_lb`，单测通过才运行清洗、合成、独立窗口投影、证据整合、分诊、基线、评分和交叉核验。作业还需要已记录的外部 miniprot、hmmsearch、两个 REXdb HMM 库和只读参考文件。参数见 [作业](cluster/phase1.lsf) 和 [输入定义](benchmarks/tier1/prepare.py)。
+登录节点仅负责提交。已有运行目录不覆盖。以下入口创建新的 Git 快照，先核验配置摘要，在 `normal` 单节点 12 核作业内激活 `liftoff_lb`，单测通过才运行清洗、合成、独立窗口投影、证据整合、分诊、基线、评分和交叉核验。作业还需要已记录的外部 miniprot、hmmsearch、两个 REXdb HMM 库和只读参考文件。参数见 [作业](cluster/phase1.lsf) 和 [输入定义](benchmarks/tier1/prepare.py)。
 
 ```bash
 cd /gss1/home/radishlab6014/workstation/TEBoundAudit
 bash cluster/submit_phase1.sh
 ```
+
+附加分化组使用 `bash cluster/submit_phase1.sh --divergence`，80% 至不足 85% 和 85% 至不足 90% 的模板各 5 对。保持相同的全查询库和分诊配置。
 
 首次没有比较对象。若需要比较指定成功作业，可在提交脚本后附同仓库下的 `p1.XXXXXXXX` 运行目录名。两次投影的时间戳、工作目录、运行用时和压缩头会不同。比较的是冻结输入、真实命中原表、分诊与评分文件的内容摘要。
 
