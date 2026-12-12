@@ -20,20 +20,20 @@ case "$key" in
         wc -l refined/{events,edges,models}.tsv
         ;;
     A|B)
-        extra=()
+        set --
         worker=1
         if [[ "$key" == B ]]; then
             (cd strand && sha256sum --quiet -c SHA256SUMS.txt)
             [[ "$(wc -l < strand/libraries.tsv)" -eq 14 ]]
-            extra=(--libraries strand/libraries.tsv)
+            set -- --libraries strand/libraries.tsv
             worker=10
         fi
         (cd "$pilot/domains" && sha256sum --quiet -c SHA256SUMS.txt)
-        mkdir "$key"
+        mkdir -p "$key"
         cli audit-evidence --scan refined --project refined --workers "$worker" \
           --domains "$pilot/domains/viridiplantae.domtblout" --domains "$pilot/domains/tir.domtblout" \
-          "${extra[@]}" --out "$key/evidence"
-        cli triage --evidence "$key/evidence" "${extra[@]}" --out "$key/result"
+          "$@" --out "$key/evidence"
+        cli triage --evidence "$key/evidence" "$@" --out "$key/result"
         wc -l "$key"/result/audit.tsv "$key"/evidence/sample_support.tsv
         (cd "$key/result" && sha256sum --quiet -c SHA256SUMS.txt)
         ;;
