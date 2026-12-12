@@ -263,6 +263,9 @@ def triage(args,st):
         for obj in data:
             f = obj["f"]
             res,draft = decide(obj,st.cfg,transcripts)
+            res.update(split_subtype=None, draft_added_bp=None, draft_lost_bp=None,
+                       draft_added_te_bp=None, draft_added_te_intervals0=None,
+                       draft_te_in_intron_bp=None, draft_review=None, draft_rna_samples=None)
             fix = st.cfg["fixes"]
             if (draft and res["label"] in fix["labels"] and not res["protected"] and not obj["competing"]
                     and draft["complete"] and not draft["ptc"] and not draft["fs"]
