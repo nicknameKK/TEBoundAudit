@@ -24,13 +24,7 @@ for seq in "$@"; do
     [[ "$seq" =~ ^Chr[1-9]$ && ! -e "$seq/SUCCESS" ]]
     if grep -q "^$seq[[:space:]]" JOBS.tsv; then
         prev=$(awk -v key="$seq" '$1==key{job=$2} END{print job}' JOBS.tsv)
-        [[ -e "logs/$seq.$prev.exit" ]] || grep -q '^finish .* rc=1
-    fi
-    msg=$(bsub -J "tebound_a5_$seq" < cluster/a5_chr.lsf)
-    echo "$seq $msg"
-    [[ "$msg" =~ \<([0-9]+)\> ]]
-    printf '%s\t%s\n' "$seq" "${BASH_REMATCH[1]}" >> JOBS.tsv
-done "logs/$seq.$prev.log"
+        [[ -e "logs/$seq.$prev.exit" ]] || grep -q '^finish .* rc=1$' "logs/$seq.$prev.log"
     fi
     msg=$(bsub -J "tebound_a5_$seq" < cluster/a5_chr.lsf)
     echo "$seq $msg"
