@@ -1,10 +1,11 @@
 # TEBoundAudit
 
-**0.1.0a1 · Phase 1**　植物高重复基因组已有 GFF3 编码边界的只读审计 CLI。输入为未屏蔽 DNA、基因模型、TE 注释、跨物种非 TE 宿主蛋白，以及可选的独立转录和结构域证据。所有结构建议均需人工复核。当前验证范围为 Tier 1 合成基准，尚未进行 Tier 2 真实位点独立留出验证。仓库尚未公开发布。
+**0.1.0a2 · Phase 1.5 / Phase 2A**　植物高重复基因组已有 GFF3 编码边界的只读审计 CLI。输入为未屏蔽 DNA、基因模型、TE 注释、跨物种非 TE 宿主蛋白，以及可选的独立转录和结构域证据。所有结构建议均需人工复核。已完成 Tier 1 合成留出与 NAU-RG Chr1 无真值试点。Tier 2 真实位点独立真值验证仍待开展。仓库尚未公开发布。
 
 - [Phase 0 数据和环境](docs/PHASE0.md)
 - [冻结设计](docs/PHASE1_DESIGN.md) · [运行参数](config/defaults.toml) · [65 列字典](docs/AUDIT_SCHEMA.tsv)
-- [Phase 1 实测与复核](docs/PHASE1_RESULTS.md)
+- [Phase 1 实测与复核](docs/PHASE1_RESULTS.md) · [Phase 1.5 变更及独立留出](docs/PHASE15_RESULTS.md)
+- [Chr1 单染色体试点](docs/PHASE2A_RESULTS.md) · [Phase 2B 资产和缺口](docs/PHASE2B_ASSETS.md)
 
 ## 在集群上复算
 
@@ -18,6 +19,23 @@ bash cluster/submit_phase1.sh
 附加分化组使用 `bash cluster/submit_phase1.sh --divergence`，80% 至不足 85% 和 85% 至不足 90% 的模板各 5 对。保持相同的全查询库和分诊配置。
 
 首次没有比较对象。若需要比较指定成功作业，可在提交脚本后附同仓库下的 `p1.XXXXXXXX` 运行目录名。两次投影的时间戳、工作目录、运行用时和压缩头会不同。比较的是冻结输入、真实命中原表、分诊与评分文件的内容摘要。
+
+### v0.1.0a2 的跨属留出与染色体试点
+
+`bash cluster/submit_phase1.sh --holdout` 基于两个已锁定的历史模板清单，排除既有模板与配对参考，保持之前的查询库和阈值。新组重新做 miniprot，旧两组从已验证的投影重新计算特征、分诊和独立评分。
+
+在项目根目录以一个精确的组装序列名和分片数提交。每次在不同运行目录创建独立快照。投影使用单节点 12 个槽位，资产盘点及归档作业各 2 个。队列决定实际并发。资产盘点通过可选的 `--with-assets` 启用。第二条命令的参数用第一条返回的运行目录名替换，可直接依赖该批作业完成。
+
+```bash
+bash cluster/submit_phase2.sh Chr1 8 --with-assets
+bash cluster/submit_postflight.sh p2.XXXXXXXX
+```
+
+- 归档时以原始 CDS 和 RepeatMasker 的逐碱基交集独立检查建议。若 `direct/draft_review.tsv` 标记 `HOLD_TE_OVERLAP`，先搁置，核实新增重复序列的编码和剪接证据。已封存的旧试点可用 `bash cluster/submit_direct_check.sh p2.XXXXXXXX` 另起只读核对。
+- `scan-loci --seqid Chr1` 在保留全参考文件摘要的前提下限制扫描序列。每个分片在相同扫描上执行 `project --shard-index i --shard-count n`，零基轮转分配，独立目录内保留全部原生命中和 `project_commands.jsonl`。
+- `--recheck-empty` 对完整检索且只见邻居强命中的单基因事件补做一次核心区域全库检索，单独保留窗口与 PAF。核心区只作缺失复核，不能作为边界修复投影。主窗口截流、核心区未完整检索、仍有竞争或出现目标命中均不能判无同源。
+- `audit-evidence --project project` 支持单一目录或 `project/shards.json` 中的同级分片目录。索引示例为 `{"shards":["part000","part001"]}`。合并前检查扫描摘要、查询库、分片文件、事件集合和顺序。
+- 真实模式只用 Col-0 清洗库进行 miniprot 投影。目标物种候选 CDS 翻译只供 REXdb v4.0 和 TIR v3 的 hmmsearch 使用。单独列出异常翻译、未识别域和辅助域。该试点不自动使用资产检索发现的转录组。
 
 ## CLI
 
@@ -39,14 +57,14 @@ python -m teboundaudit score --truth sim/truth.tsv --predictions result/audit.ts
 
 ### 输入约定
 
-- `scan-loci` 解析 GFF3 的 gene → mRNA/transcript → CDS、exon、stop_codon 层级。外显子缺失时以 CDS 作为编码边界代理。无法可靠解析的 CDS 层级或坐标会使作业失败。非编码与窗外基因见 `excluded.tsv`。RepeatMasker 建议用带 class/family 的 .out。仅标 dispersed_repeat 且没有分类信息的 GFF 不提供肯定 TE 证据。
-- `project` 只接收独立物种、通过筛查的库。参见 `prep/provenance.json` 及其同目录下的 `kept_proteins.tsv`、`excluded_proteins.tsv`。加载时校验来源声明、清单和蛋白序列摘要。人仍须核实物种与原始来源。审计目标自己的蛋白不得作为查询。每个事件分别对全库做一次 miniprot 投影，保留 `project/raw/*.gff3.gz` 的 ##PAF、GFF3 和未命中 ID。
+- `scan-loci` 解析 GFF3 的 gene → mRNA/transcript → CDS、exon、stop_codon 层级。外显子缺失时以 CDS 作为编码边界代理。异常子特征或层级问题按模型记录在 `rejected_models.tsv`，保留同一基因的其他合法转录本。非编码与窗外基因见 `excluded.tsv`。RepeatMasker 建议用带 class/family 的 .out。仅标 dispersed_repeat 且没有分类信息的 GFF 不提供肯定 TE 证据。
+- `project` 只接收独立物种、通过筛查的库。参见 `prep/provenance.json` 及其同目录下的 `kept_proteins.tsv`、`excluded_proteins.tsv`。加载时校验来源声明、清单和蛋白序列摘要。人仍须核实物种与原始来源。审计目标自己的蛋白不得作为查询。每个事件分别对全库进行隔离窗口 miniprot 投影，保留 `project/raw/*.gff3.gz` 的 ##PAF、GFF3 和未命中 ID。
 - `audit-evidence` 的 `--sj`、`--full`、`--bam`、`--domains` 可以省略或重复。转录资料可指定 `sample=path`，例如 `--sj root=root.SJ.out.tab --full root=root.bed12`。默认均归入同一样本，不能把不同组织的证据混算。BED12 或 GFF3 的分子 ID 必须独立，不可用预测模型代替。BAM 使用同链唯一比对。读段方向与覆盖可测性须事先核验。该版本接收已比对证据，未在 CLI 内处理原始转录本 FASTQ。
 - 标准化 TE 域表为制表符分隔，表头依次为 `transcript_id domain start_aa end_aa i_evalue`，氨基酸坐标 1 基闭区间。也可用 hmmsearch domtblout 和有坐标的 TEsorter 蛋白域 GFF3。无坐标的分类或属性只作线索。
 - 仅同源模式不传上述证据。全模型高 TE 重叠和强宿主保守共存优先保护。域缺失时不得报纯 TE。单个全长分子缺少独立接头支持时保留 weak_positive，禁止清除。
-- `triage` 的 `audit.tsv` 使用标准 TSV 引号转义，复杂字段为 JSON。建议用 `csv.DictReader(..., delimiter="\t")` 解析后再解码数组。`.` 表示缺失。独立 `proposed_fixes.gff3` 权限为 0444，绝不原位替换或删除输入。
+- `triage` 的 `audit.tsv` 使用标准 TSV 引号转义，复杂字段为 JSON。建议用 `csv.DictReader(..., delimiter="\t")` 解析后再解码数组。`.` 表示缺失。逐转录本和跨基因组合的结论见 `transcript_decisions.tsv`。互斥的明确标签触发 `isoform_conflict`，证据不足保留具体弃权原因，保护和弱阳性否决所有清除。独立 `proposed_fixes.gff3` 权限为 0444，绝不原位替换或删除输入。
 - `score` 的真值表只用于 Tier 1 评估，包含 `event_id scenario template_id expected_label expected_reason_code gene_ids seqid`。额外、重复、缺失或分簇不符都会记录为完整性错误。没有外部真值的真实位点不运行此评分器。
 
 ## 可复算性和适用范围
 
-各阶段的 `PARAMETERS.json`、`INPUT_MANIFEST.tsv` 和 `SHA256SUMS.txt` 独立保存。归档内保留了运行当时的源码与配置。评分器可不依赖软件包单独执行。证据包含完整的去留清单和查询序列，应按原数据来源的许可条件使用。该软件为研究原型，尚未针对全基因组规模优化内存和批处理吞吐量。
+各阶段的 `PARAMETERS.json`、`INPUT_MANIFEST.tsv` 和 `SHA256SUMS.txt` 独立保存。归档内保留了运行当时的源码与配置。评分器可不依赖软件包单独执行。证据包含完整的去留清单和查询序列，应按原数据来源的许可条件使用。已验证按染色体扫描和分片投影。超多转录本组合、超大染色体以及其他组装的内存和运行时间仍需分别评估。
