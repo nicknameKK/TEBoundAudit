@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_a5_smoke
+#BSUB -n 2
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+source "${LS_SUBCWD:?}/cluster/a5_env.sh"
+[[ "$LSB_DJOB_NUMPROC" == 2 ]]
+[[ "$key" =~ ^(smoke|report|recount|seal|postcheck)$ ]]
+post="$run/post/$(cat "$key.target")"
+echo "post $post"
+(cd "$post" && sha256sum --quiet -c POST.sha256)
+sha256sum --quiet -c RUNNER_V2.sha256 INPUT_LOCK.sha256
+export PYTHONPATH="$post:$PYTHONPATH"
+case "$key" in
+    smoke|postcheck)
+        python -m unittest discover -s tests -v > "full.$LSB_JOBID.log" 2>&1 || { tail -35 "full.$LSB_JOBID.log"; exit 1; }
+        PYTHONPATH="$post/tests:$PYTHONPATH" python -m unittest test_a5_merge test_a5_themes -v >> "full.$LSB_JOBID.log" 2>&1 || { tail -35 "full.$LSB_JOBID.log"; exit 1; }
+        tail -5 "full.$LSB_JOBID.log"
+        if [[ "$key" == smoke ]]; then
+            [[ -f Chr1/SUCCESS ]]
+            python -u "$post/cluster/a5_smoke.py" "$run" "$rg/LB_final.evm.gff3" "$LSB_JOBID"
+        fi
+        ;;
+    report)
+        for seq in Chr{1..9}; do [[ -f "$seq/SUCCESS" ]]; done
+        python -u "$post/cluster/a5_merge.py" "$run" "$rg/LB_final.evm.gff3"
+        (cd genome && sha256sum --quiet -c SHA256SUMS.txt)
+        python -u "$post/cluster/a5_themes.py" "$run"
+        (cd genome/topics && sha256sum --quiet -c SHA256SUMS.txt)
+        ;;
+    recount)
+        (cd genome/topics && sha256sum --quiet -c SHA256SUMS.txt)
+        python -u "$post/cluster/a5_recount.py" "$run"
+        (cd genome/recount && sha256sum --quiet -c SHA256SUMS.txt)
+        ;;
+    seal)
+        bash "$post/cluster/a5_seal.sh" "$post"
+        ;;
+esac
