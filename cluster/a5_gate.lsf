@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_a5_regression
+#BSUB -n 12
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+source "${LS_SUBCWD:?}/cluster/a5_env.sh"
+[[ "$LSB_DJOB_NUMPROC" == 12 ]]
+[[ "$key" == regression ]]
+python -m unittest discover -s tests -v > tests.log 2>&1 || { tail -45 tests.log; exit 1; }
+tail -4 tests.log
+bash cluster/a5_regress.sh
+cat regression/summary.tsv
+printf '%s  %s\n' \
+10de92de55f2628374fbdb7519f2faa59fecad7869cdfd4e27b84422d1666326 "$rg/LB.fa" \
+8c7eeefb6ba11430f48b106e50248b9fbde9cafdbfa4d9559ce9f4c0d51f3a44 "$rg/LB_final.evm.gff3" \
+f076ca652fc0a7378c0029dde5bd85eded130669a8b07d90b6ce0283a557b578 "$repeats" \
+5d8c105525ceb94b26bf7b44844c60feb4482ef546f5aba6344bccc8a8e3dd8e "$prep/clean_host.faa" \
+63a7b65a5af0040309b97d35f468e34be3791aeeba961db64d73bc4dc3b9767a "$mp" > INPUT_LOCK.sha256
+sha256sum -c INPUT_LOCK.sha256
+(cd "$prior" && sha256sum --quiet -c SHA256SUMS.txt)
+for file in config/defaults.toml src/teboundaudit/{features,refine,reproject,loci,projection,common,draft,support}.py; do cmp "$file" "$prior/$file"; done
+cp -r "$prior/strand" strand
+(cd strand && sha256sum --quiet -c SHA256SUMS.txt)
+[[ "$(wc -l < strand/libraries.tsv)" -eq 14 ]]
+cp "$prior/B/evidence/INPUT_MANIFEST.tsv" prior_bam.tsv
+cp "$prior/REVISION" prior_revision
+touch GATE_PASS

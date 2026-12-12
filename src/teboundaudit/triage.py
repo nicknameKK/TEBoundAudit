@@ -31,6 +31,21 @@ def domain_pass(m, c):
     return m["domain_aa"] >= c["min_domain_aa"] or m["domain_fraction"] >= c["min_domain_fraction"]
 
 
+def exonization_tag(model, overlap):
+    """Describe a protected exon, never use the description for classification.
+
+    best is selected only from trusted, same-strand, CDS-anchored hits
+    (features.hits_for and analyze). Missing evidence differs from zero overlap.
+    """
+    cov = model.get("suspect_cov")
+    if model.get("best") and cov is not None:
+        if cov <= overlap["max_host_coverage_of_suspect"]:
+            return "lineage_specific_te_exonization"
+        if cov >= 0.50:
+            return "conserved_host_or_ancient_te_exon"
+    return "supported_coding_exon"
+
+
 def _decide_context(obj, cfg):
     """Apply the frozen rules to one transcript from each gene."""
     f, ms = obj["f"],obj["models"]
@@ -68,7 +83,7 @@ def _decide_context(obj, cfg):
     if any(supported):
         if len(f["gene_ids"])>1:
             return abstain("ambiguous_paralog_or_tandem_split")
-        return emit(TRUE,tag="supported_coding_exon")
+        return emit(TRUE,tag=exonization_tag(ms[0],c))
     if dom:
         return abstain("te_domestication_conflict")
     if weak:
@@ -214,7 +229,9 @@ def decide(obj, cfg, transcript_rows=None):
         reasons = {d["reason_code"] for d in decisions}
         aggregate["reason_code"] = next(r for r in priority if r in reasons)
         return aggregate,None
-    if len({d["mechanism_tag"] for d in decisions}) > 1:
+    # The audit coverage is for the representative transcript (context 0).
+    # Keep that tag for genuine calls and all individual tags in the detail file.
+    if aggregate["label"] != TRUE and len({d["mechanism_tag"] for d in decisions}) > 1:
         aggregate["mechanism_tag"] = None
     if (aggregate["protected"] or not all(drafts) or
             any(d["cds"] != drafts[0]["cds"] for d in drafts[1:])):
