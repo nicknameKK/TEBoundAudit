@@ -27,6 +27,12 @@ else
     [[ "$1" =~ ^a4\.[A-Za-z0-9]+$ ]]
     cd "$root/runs/$1"
     [[ "$(cat logs/regression.*.exit)" == 0 && -f regression/summary.json && "$(wc -l < JOBS.tsv)" -eq 2 ]]
+    if [[ $# == 2 ]]; then
+        [[ "$2" =~ ^a4\.[A-Za-z0-9]+$ && "$1" != "$2" && -e "$root/runs/$2/SHA256SUMS.txt" ]]
+        printf '%s\n' "$2" > REUSE_REFINED
+    else
+        [[ $# == 1 ]]
+    fi
     submit refine cluster/a4.lsf
     refine=$job
     submit A cluster/a4.lsf -w "done($refine)"

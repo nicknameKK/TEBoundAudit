@@ -85,7 +85,7 @@ def _introns(exons):
 
 def splice_competition(counts, model_introns, draft_introns=(), draft_novel_introns=None,
                        local_introns=None, min_reads=3, min_fraction=.10, suspect_intervals=(),
-                       skip_introns=()):
+                       skip_introns=(), locus_span=None):
     """Evaluate alternative junctions for one sample, using genomic half-open introns.
 
     A shared left boundary is compared only to other left boundaries, including
@@ -120,7 +120,11 @@ def splice_competition(counts, model_introns, draft_introns=(), draft_novel_intr
         if not shared and not overlap:
             continue
         nearby = [edge for edge in shared if edge in local_edges]
-        scope = ("third" if has_draft else "te_local") if nearby or overlap else "remote"
+        # Region fetch also returns CIGAR N operations enclosing the *entire*
+        # locus. Neither flanking block is local, so a genomic interval overlap
+        # alone cannot assign that splice to this gene. Keep it for inspection.
+        bypass = bool(locus_span and j[0] <= locus_span[0] and j[1] >= locus_span[1])
+        scope = ("third" if has_draft else "te_local") if (nearby or overlap) and not bypass else "remote"
         endpoints = []
         for side, coordinate in shared:
             canonical = totals[side, coordinate]
@@ -133,7 +137,7 @@ def splice_competition(counts, model_introns, draft_introns=(), draft_novel_intr
         conflict = scope != "remote" and reads >= min_reads and (not canonical or ratio >= min_fraction)
         details.append(dict(start0=j[0], end0=j[1], alt_reads=reads, canonical_reads=canonical,
                             alt_ratio=ratio, endpoint_counts=endpoints, overlaps_suspect=overlap,
-                            scope=scope, conflict=conflict))
+                            scope=scope, bypasses_locus=bypass, conflict=conflict))
     return details
 
 
@@ -541,7 +545,7 @@ class Support:
         threshold = cfg["min_unique_reads_per_junction"]
         competition = dict(model_introns=model, draft_introns=draft if has_draft else None,
                            draft_novel_introns=novel if has_draft else None,
-                           local_introns=required+adjacent, skip_introns=skip,
+                           local_introns=required+adjacent, skip_introns=skip, locus_span=query_span,
                            suspect_intervals=_union(draft_te_intervals) if has_draft else parts,
                            min_fraction=cfg.get("min_alt_junction_ratio", .10))
         key = (seqid, strand)
@@ -692,7 +696,7 @@ class Support:
                           partial_support_ids=partial, scope=None, alt_reads=None,
                           canonical_reads=None, alt_ratio=None, endpoint_counts=None,
                           full_alt_ratio=None, full_endpoint_counts=None,
-                          overlaps_suspect=None, conflict=False)
+                          overlaps_suspect=None, bypasses_locus=False, conflict=False)
             for kind, js in (("host", host), ("te", required), ("skip", skip),
                              ("draft_support", novel)):
                 for a, b in js:
@@ -710,6 +714,7 @@ class Support:
                            host_edge_reads=None)
                 row.update(alt)
                 row.update(scope=(alt or fl)["scope"], overlaps_suspect=(alt or fl)["overlaps_suspect"],
+                           bypasses_locus=(alt or fl)["bypasses_locus"],
                            full_alt_ratio=fl.get("alt_ratio"), full_endpoint_counts=fl.get("endpoint_counts"),
                            conflict=j in clashes)
                 rows.append(row)

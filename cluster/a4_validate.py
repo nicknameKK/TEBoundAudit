@@ -136,6 +136,8 @@ def check_splices(audit):
         alt,can = int(r["alt_reads"]),int(r["canonical_reads"])
         require(alt>0 and abs(float(r["alt_ratio"])-alt/(alt+can))<1e-12,"bad fraction "+e)
         remote = r["scope"]=="remote"
+        bypass = r["bypasses_locus"]=="true"
+        require(not bypass or remote,"non-local junction used as conflict")
         large = alt>=3 and (can==0 or 10*alt>=can+alt)
         require((r["conflict"]=="true")== (not remote and large),"wrong clash "+e)
         why = ("remote" if remote else "below_absolute" if alt<3 else
@@ -143,12 +145,14 @@ def check_splices(audit):
         key = r["scope"]+"_"+why
         if remote and alt>=3:
             key="remote_at_least_three"
+        if bypass:
+            key = "bypasses_locus_three_or_more" if alt>=3 else "bypasses_locus_fewer_than_three"
         counts[key]+=1
         events[key].add(e)
         if e in selected and alt>=3:
             details.append(dict(genes=audit[e]["gene_ids"],sample=r["sample"],kind=r["scope"],
                           interval0=[int(r["start0"]),int(r["end0"])],alt=alt,canonical=can,
-                          ratio=round(alt/(alt+can),6),decision=why,transcript=r["transcript_id"],event_id=e))
+                          ratio=round(alt/(alt+can),6),decision=why,bypasses_locus=bypass,transcript=r["transcript_id"],event_id=e))
     save(OUT/"selected_alternatives.tsv",details)
     return {k:dict(sample_transcript_junctions=n,events=len(events[k])) for k,n in sorted(counts.items())}
 

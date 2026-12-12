@@ -71,7 +71,8 @@ def assess(obj, hit, sample, fragments, cfg):
     def coverage(ranges,n):
         return sum(depth[x]>=n for a,b in ranges for x in range(a,b))
     alternatives = splice_competition(links,original,projected,novel,min_reads=threshold,
-                                      min_fraction=cfg["min_alt_junction_ratio"],suspect_intervals=te)
+                                      min_fraction=cfg["min_alt_junction_ratio"],suspect_intervals=te,
+                                      locus_span=(min(old[0][0],cds[0][0]),max(old[-1][1],cds[-1][1])))
     third = [v for v in alternatives if v["conflict"]]
     reasons = []
     if third:

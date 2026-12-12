@@ -24,9 +24,26 @@ case "$key" in
           5d8c105525ceb94b26bf7b44844c60feb4482ef546f5aba6344bccc8a8e3dd8e "$prep/clean_host.faa" \
           63a7b65a5af0040309b97d35f468e34be3791aeeba961db64d73bc4dc3b9767a "$mp" > INPUT_LOCK.sha256
         sha256sum -c INPUT_LOCK.sha256
-        cli refine --scan "$pilot/scan" --project "$pilot/project" --out refined \
-          --reproject --proteins "$prep/clean_host.faa" --provenance "$prep/provenance.json" \
-          --miniprot "$mp" --threads 12
+        if [[ -f REUSE_REFINED ]]; then
+            prev=$(cat REUSE_REFINED)
+            [[ "$prev" =~ ^a4\.[A-Za-z0-9]+$ ]]
+            from="$root/runs/$prev"
+            (cd "$from" && sha256sum --quiet -c SHA256SUMS.txt)
+            for item in config/defaults.toml src/teboundaudit/{features,refine,projection,reproject,loci,common}.py INPUT_LOCK.sha256; do
+                cmp "$item" "$from/$item"
+            done
+            mkdir projection_source
+            cp "$from"/{REVISION,JOBS.tsv,LSF_RESOURCES.tsv,SHA256SUMS.txt} projection_source/
+            cp "$from"/logs/refine*.log projection_source/
+            cp "$from"/report/{labels.tsv,reasons.tsv,summary.json} projection_source/
+            cp "$from"/validation/{diagnostics.json,selected_alternatives.tsv} projection_source/
+            cp -r "$from/refined" refined
+            cmp "$from/refined/SHA256SUMS.txt" refined/SHA256SUMS.txt
+        else
+            cli refine --scan "$pilot/scan" --project "$pilot/project" --out refined \
+              --reproject --proteins "$prep/clean_host.faa" --provenance "$prep/provenance.json" \
+              --miniprot "$mp" --threads 12
+        fi
         wc -l refined/{events,edges,models,reprojection,gene_ownership,excluded}.tsv
         (cd refined && sha256sum --quiet -c SHA256SUMS.txt)
         ;;

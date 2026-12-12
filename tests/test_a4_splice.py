@@ -106,6 +106,20 @@ class SpliceTests(unittest.TestCase):
         self.assertFalse(distant["conflict"])
         self.assertEqual(distant["remote_alternative_count"], 1)
 
+    def test_skipping_whole_gene_has_no_locus_anchor(self):
+        counts={(60,840):25,(100,800):11,(160,260):27,(320,420):29}
+        for kind in ("sj","bam"):
+            with self.subTest(channel=kind), Support(CFG,**{kind:[getattr(self,kind)(kind,counts)]}) as sup:
+                r=sup.evaluate("chr","+","tx",CDS,SUSPECTS,100)
+                self.assertEqual(r["transcript_state"],"supported")
+                bypass=[j for j in r["junction_rows"] if j["bypasses_locus"]]
+                self.assertEqual(len(bypass),2)
+                self.assertTrue(all(j["kind"]=="remote_alternative" and not j["conflict"] for j in bypass))
+        # A splice anchored on either side inside the gene still counts.
+        for j in ((60,300),(297,840),(201,464)):
+            row=self.evaluate(self.sj("local",{j:3}))
+            self.assertTrue(row["conflict"])
+
     def test_libraries_do_not_pool_counts_or_dilute_another_library(self):
         left = self.sj("a", {(160, 270): 1})
         right = self.sj("b", {(160, 270): 2})

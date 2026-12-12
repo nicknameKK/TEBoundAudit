@@ -54,6 +54,14 @@ class RecoveryReview(unittest.TestCase):
             self.assertEqual(row["supported"],expected)
             self.assertEqual(bool(row["third_conflict_count"]),not expected)
 
+    def test_external_skip_cannot_veto_recovery(self):
+        obj,h,_=example()
+        data=fragments()+[([(-30,-10),(260,290)],{(-10,260)})]*4
+        row=assess(obj,h,"s",data,CFG["transcript"])
+        self.assertTrue(row["supported"])
+        self.assertTrue(row["third_junctions"][0]["bypasses_locus"])
+        self.assertEqual(row["third_conflict_count"],0)
+
     def test_same_library_and_only_unstranded(self):
         for support,flag in ((3,False),(2,True)):
             obj,h,res=example()

@@ -96,7 +96,7 @@ def raw(h,mode,strand,span,novel,old,added,edges,te,draft):
     n={j:count(v) for j,v in supports.items()}
     conflicts=[]
     for j,v in sorted(n.items()):
-        if v<3 or j in old | draft:
+        if v<3 or j in old | draft or (j[0]<=span[0] and j[1]>=span[1]):
             continue
         denominators=[sum(n.get(k,0) for k in old|draft if k[i]==j[i])
                       for i in (0,1) if any(k[i]==j[i] for k in old|draft)]
