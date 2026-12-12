@@ -1,6 +1,6 @@
 # TEBoundAudit
 
-**0.1.0a4 · Chr1 局域剪接竞争与子窗补投影**　植物高重复基因组已有 GFF3 编码边界的只读审计 CLI。输入为未屏蔽 DNA、基因模型、TE 注释、跨物种非 TE 宿主蛋白，以及可选的独立转录和结构域证据。所有结构建议均需人工复核。已完成三组合成回归和 NAU-RG Chr1 的 13 样本 RNA-seq 对照。Tier 2 真实位点独立真值验证仍待开展。仓库尚未公开发布。
+**0.1.0a5 · NAU-RG 全基因组只读审计**　植物高重复基因组已有 GFF3 编码边界的只读审计 CLI。输入为未屏蔽 DNA、基因模型、TE 注释、跨物种非 TE 宿主蛋白，以及可选的独立转录和结构域证据。所有结构建议均需人工复核。Phase 2C 对照覆盖 NAU-RG 全部九条染色体和 13 份 RNA-seq BAM。Tier 2 真实位点独立真值验证仍待开展。仓库尚未公开发布。
 
 - [Phase 0 数据和环境](docs/PHASE0.md)
 - [冻结设计](docs/PHASE1_DESIGN.md) · [运行参数](config/defaults.toml) · [82 列字典](docs/AUDIT_SCHEMA.tsv)
@@ -9,7 +9,42 @@
 - [v0.1.0a3 的 A/B 实测报告和证据索引](docs/A3_RESULTS.md)
 - [v0.1.0a4 的 Chr1 配对复测与逐样本核验](docs/A4_RESULTS.md)
 
+- [v0.1.0a5 全基因组报告与证据索引](docs/PHASE2C_RESULTS.md)
+
+## v0.1.0a5 全基因组审计
+
+沿用 a4 冻结的七类标签、全部配置和字段顺序。`mechanism_tag` 仅细分受保护的 `GENUINE_TE_EXONIZATION`。只用同链且通过宿主身份、查询覆盖及 CDS 锚定过滤的命中。代表转录本的 `suspect_host_coverage` ≤0.10 为 `lineage_specific_te_exonization`，≥0.50 为 `conserved_host_or_ancient_te_exon`。覆盖缺失或位于中间区间时为 `supported_coding_exon`。没有可信宿主命中时主表覆盖为 `.`，与可信投影下的零覆盖分开。多异构体的逐条标签见 `transcript_decisions.tsv`。
+
+冻结字典的 `draft_review` 说明沿用了早期的 `RNA_SUPPORTED_REVIEW` 拼写。自 a4 起实际输出为 `RNA_SUPPORTED_RECOVERY`。它表示有独立文库支持新增的重叠 TE 的编码序列，存在其他样本竞争时仍可因保护而不导出。`REVIEW_ONLY` 和 `HOLD_TE_OVERLAP` 均未获得该升级。原 GFF3 不作修改。
+
+### 集群复算
+
+这些脚本针对具有原输入目录、三组合成基准和历史 Chr1 快照的 LSF 环境。仅在登录节点提交，所有数据处理均由计算作业执行。首条命令打印全新的运行目录。回归门控成功后将示例目录名替换为实际名称，按可用配额分批提交。
+
+```bash
+cd /gss1/home/radishlab6014/workstation/TEBoundAudit
+bash cluster/submit_a5_gate.sh
+# GATE_PASS 产生后
+run=a5.XXXXXXXX
+bash cluster/submit_a5_chr.sh "$run" Chr1 Chr2 Chr3 Chr4 Chr5
+bash cluster/submit_a5_chr.sh "$run" Chr6 Chr7 Chr8 Chr9
+# Chr1 成功后可独立检查汇总与计数脚本
+bash cluster/submit_a5_post.sh "$run" smoke
+# 九条染色体和 smoke 均成功后，后续三步依次在上一作业成功后提交
+bash cluster/submit_a5_post.sh "$run" report
+bash cluster/submit_a5_post.sh "$run" recount
+bash cluster/submit_a5_post.sh "$run" seal
+```
+
+`submit_a5_post.sh` 还接受前置作业编号列表，要求全部 `done` 后再执行。单条染色体使用 12 个槽位，一次在同一节点执行 3 个分片，每片 miniprot 3 线程。分片仅改变任务调度，每个窗口均独立搜索全部 27,307 条蛋白。Chr1 重算扫描和域检索，核对扫描、配置、源文件和清单后复用已封存的独立投影。全染色体的 A 与 B 证据和决策都重新生成。
+
+### 精简包复核
+
+在解包目录按 `SHA256SUMS.txt` 逐文件核验。`python cluster/a5_replay.py .` 使用 Python 3.11+ 标准库检查分母并从 CDS、重复区间、域、转录与决策明细重建朴素坐标基线、三份专题表及分层计数，逐字节比对。集群上请通过计算作业执行。重读完整 BAM 需原始输入及 `pysam`。`RAW_PROJECTIONS.tsv` 提供集群原始 gzip 投影路径、字节数及 SHA-256。
+
 ## 在集群上复算 v0.1.0a4
+
+历史版本使用 `55ada18`。
 
 只在登录节点提交作业。下列脚本都使用全新的运行目录和当前 Git 快照。第一次执行 `submit_a4.sh` 运行单测和三组合成基准，独立评分后与 a3 同一事件逐项比较。通过后将后续命令中的 `a4.XXXXXXXX` 替换为首次返回的运行目录名。第二次执行提交 Chr1 和 A/B 两组，最后两条可在 A、B 排队时提交。
 
