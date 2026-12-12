@@ -1,0 +1,174 @@
+"""Conservative mutually exclusive decisions. No reference to scenario or truth."""
+from urllib.parse import quote
+from .common import DATA, dump, gaps, length, intersect, readtsv, table
+
+ABSTAIN = "AMBIGUOUS_OR_INSUFFICIENT_EVIDENCE"
+SWALLOW = "TE_SWALLOWED_EXON"
+SPLIT = "TE_SPLIT_GENE"
+TRUNC = "MASKING_TRUNCATED_GENE"
+PURE = "PURE_TE_MISANNOTATED_AS_GENE"
+TRUE = "GENUINE_TE_EXONIZATION"
+CLEAN = "CLEAN_INTACT_BOUNDARY"
+
+
+def split_pass(f, cfg):
+    c = cfg["split"]
+    return (f["single_projection_bridge"] and f["ordered_n_to_c"]
+            and f["min_segment_aa"] >= cfg["homology"]["min_anchor_aa"]
+            and min(f["member_query_coverage"]) >= c["min_segment_query_fraction"]
+            and f["max_shorter_overlap"] <= c["max_shorter_segment_overlap"]
+            and f["union_query_coverage"] >= c["min_union_query_fraction"]
+            and f["coverage_gain"] >= c["min_gain_fraction"]
+            and f["max_query_gap_fraction"] <= c["max_intersegment_query_gap"]
+            and f["end_missing"] <= c["max_uncovered_end_fraction"])
+
+
+def domain_pass(m, c):
+    return m["domain_aa"] >= c["min_domain_aa"] or m["domain_fraction"] >= c["min_domain_fraction"]
+
+
+def decide(obj, cfg):
+    f, ms = obj["f"],obj["models"]
+    c, s, h, r = (cfg[k] for k in ("overlap","split","homology","recovery"))
+    flags = []
+    dom = any(m["strong"] and (m["frac"] >= c["pure_cds_fraction"] or m["domain_aa"]>0) for m in ms)
+    supported = [m["transcript_state"] == "supported" and bool(m["suspects"]) and m["anchor"]
+                 and m["orf"]["complete"] and m["canonical"] for m in ms]
+    weak = any(m["transcript_state"] == "weak_positive" for m in ms)
+    veto = any(m["disallow_purge"] for m in ms)
+    if dom:
+        flags.append("domestication_guard")
+    if weak:
+        flags.append("weak_positive")
+    if any(supported):
+        flags.append("independent_chain")
+    if obj["competing"]:
+        flags.append("competing_hits")
+    if f["n_gap_bp"] or any(m["any_N"] for m in ms):
+        flags.append("assembly_gap")
+    if veto:
+        flags.append("transcript_veto")
+    def emit(label, reason=None, tag=None, draft=None):
+        return dict(label=label,reason_code=reason,mechanism_tag=tag,protected=bool(dom or veto or any(supported)),
+                    evidence_flags=flags,fix_id=None),draft
+    def abstain(reason):
+        return emit(ABSTAIN,reason)
+    if "assembly_gap" in flags:
+        return abstain("assembly_n_gap_in_locus")
+    if dom:
+        return abstain("te_domestication_conflict")
+    if any(m["conflict"] for m in ms):
+        return abstain("homology_transcript_conflict")
+    if any(supported):
+        if not all(supported) or len(f["gene_ids"])>1:
+            return abstain("isoform_conflict")
+        return emit(TRUE,tag="supported_coding_exon")
+    if weak:
+        return abstain("weak_positive")
+    if veto:
+        return abstain("homology_transcript_conflict")
+    if not obj["has_te"]:
+        return abstain("repeat_class_unresolved")
+    if f["projection_status"] != "complete":
+        return abstain("projection_unresolved")
+    if len(ms) > len(f["gene_ids"]) and len({str(m["cds"]) for m in ms})>1:
+        return abstain("isoform_conflict")
+    intact = all(m["strong"] and m["agrees"] and m["canonical"] and m["orf"]["complete"]
+                 and m["projected_ok"] and not m["suspects"] for m in ms)
+    if len(f["gene_ids"]) > 1:
+        tm = obj["tandem"]
+        if (intact and len(ms)==2 and obj["distinct"] and tm
+                and tm["max_shorter_overlap"]>=s["min_tandem_overlap"]
+                and min(tm["member_query_coverage"])>=h["strong_query_fraction"]):
+            return emit(CLEAN,tag="tandem_intact")
+        if (obj["competing"] or obj["distinct"] or not obj["bridge_ok"]
+                or any(m["suspects"] or m["domain_aa"] for m in ms)):
+            return abstain("ambiguous_paralog_or_tandem_split")
+        bridge = obj["bridge"]
+        if split_pass(f,cfg) and not intersect(bridge["cds"],[g[:2] for g in obj["others"]]):
+            return emit(SPLIT,tag="ordered_protein_bridge",draft=bridge)
+        if (f["ordered_n_to_c"] and f["max_shorter_overlap"] <= s["max_shorter_segment_overlap"]
+                and s["gray_gain_floor"]<=f["coverage_gain"]<s["min_gain_fraction"]):
+            return abstain("gray_zone_overlap_or_coverage")
+        return abstain("ambiguous_paralog_or_tandem_split")
+
+    m = ms[0]
+    if obj["competing"]:
+        return abstain("ambiguous_paralog_or_tandem_split")
+    if intact:
+        return emit(CLEAN,tag="intronic_te" if sum(f["intron_te_bp"]) else "nearby_te")
+    hit = m["best"]
+    has_domain = domain_pass(m,c)
+    pure = m["frac"]>=c["pure_cds_fraction"] and has_domain and not obj["any_host"]
+    if pure:
+        return emit(PURE,tag="te_coding_model")
+    if (m["suspects"] and m["orf"]["complete"] and m["canonical"]
+            and m["transcript_state"]!="observable_zero" and (not hit or m["suspect_cov"]<=c["max_host_coverage_of_suspect"])):
+        return abstain("te_exon_lacks_transcript_evidence")
+    good = bool(hit and length(hit["query"])/hit["L"]>=h["strong_query_fraction"] and m["projected_ok"])
+    hard = not m["canonical"] or (has_domain and m.get("domain_in_suspect",False))
+    swallowed = (m["candidate"] and m["boundary_match"] and good
+                 and m["suspect_cov"]<=c["max_host_coverage_of_suspect"] and not m["borrowed"]
+                 and (m["transcript_state"]=="observable_zero" or hard))
+    recovery = (good and m["added"]>=r["min_added_aa"] and m["gain"]>=r["min_gain_fraction"]
+                and f["union_query_coverage"]>=r["min_recovered_query_fraction"]
+                and m["te_dist"] is not None and m["te_dist"]<=r["max_te_distance_bp"]
+                and not m["domain_aa"] and not m["borrowed"] and not m["suspects"]
+                and m["cov"]>=h["min_projected_cds_concordance"]
+                and not intersect(m["restore"],obj.get("te",[])))
+    if recovery and swallowed:
+        return abstain("multiple_artifact_hypotheses")
+    if swallowed:
+        flags.append("host_expressed_zero" if m["transcript_state"]=="observable_zero" else "structural")
+        return emit(SWALLOW,tag="terminal_te_extension" if m["terminal"] else "internal_te_pseudo_exon",draft=hit)
+    if recovery:
+        left = m["restore"][0][0] < m["cds"][0][0]
+        right = m["restore"][-1][1] > m["cds"][-1][1]
+        where = "internal" if not (left or right) else "N" if left == (f["strand"]=="+") else "C"
+        return emit(TRUNC,tag=where+"_coding_recovery",draft=hit)
+    if m["suspects"] or m["gain"]>=r["gray_gain_floor"]:
+        return abstain("gray_zone_overlap_or_coverage")
+    return abstain("insufficient_evidence")
+
+
+def write_draft(f,hit,out):
+    prefix = "review_"+f["event_id"]
+    start,end = hit["cds"][0][0]+1,hit["cds"][-1][1]
+    def add(kind,a,b,phase,attributes):
+        print(f["seqid"],"TEBoundAudit",kind,a,b,".",f["strand"],phase,attributes,sep="\t",file=out)
+    origin = ",".join(quote(x,safe="._-") for x in f["gene_ids"])
+    add("gene",start,end,".",f"ID={prefix};Derives_from={origin};event_id={f['event_id']};status=review_only")
+    add("mRNA",start,end,".",f"ID={prefix}.t;Parent={prefix}")
+    n = 0
+    for i,(a,b) in enumerate(hit["cds"][::1 if f["strand"]=="+" else -1],1):
+        add("exon",a+1,b,".",f"ID={prefix}.e{i};Parent={prefix}.t")
+        add("CDS",a+1,b,(-n)%3,f"ID={prefix}.cds;Parent={prefix}.t")
+        n += b-a
+    return prefix
+
+
+def triage(args,st):
+    data = st.previous(args.evidence,"evidence.json")
+    fields = [r["field"] for r in readtsv(DATA/"docs/AUDIT_SCHEMA.tsv")]
+    st.record(DATA/"docs/AUDIT_SCHEMA.tsv")
+    output, trace = [], []
+    path = st.out/"proposed_fixes.gff3"
+    with path.open("x") as out:
+        print("##gff-version 3",file=out)
+        for obj in data:
+            f = obj["f"]
+            res,draft = decide(obj,st.cfg)
+            fix = st.cfg["fixes"]
+            if (draft and res["label"] in fix["labels"] and not res["protected"] and not obj["competing"]
+                    and draft["complete"] and not draft["ptc"] and not draft["fs"]
+                    and all(m in st.cfg["transcript"]["canonical"] for m in draft["motifs"])
+                    and not intersect(draft["cds"],[g[:2] for g in obj["others"]])):
+                res["fix_id"] = write_draft(f,draft,out)
+            row = dict(**f,**res,trace_id=f["event_id"],config_sha256=st.hash)
+            trace.append(dict(event_id=f["event_id"],**res,bridge_ok=obj["bridge_ok"],distinct=obj["distinct"],
+                              models=[{k:v for k,v in m.items() if k not in ("best","cds")} for m in obj["models"]]))
+            output.append({k:row[k] for k in fields})
+    path.chmod(int(st.cfg["fixes"]["file_mode"],8))
+    table(st.out/"audit.tsv",output,fields)
+    dump(st.out/"audit.json",output)
+    table(st.out/"decision_trace.tsv",trace)

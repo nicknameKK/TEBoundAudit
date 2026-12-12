@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_p1
+#BSUB -n 12
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+set -eo pipefail
+umask 027
+root=/gss1/home/radishlab6014/workstation/TEBoundAudit
+cd -- "${LS_SUBCWD:?submit through bsub}"
+[[ "$PWD" == "$root"/runs/p1.* && ! -e EXIT_CODE && "$LSB_DJOB_NUMPROC" == 12 ]]
+exec 3>&1
+finish() {
+    local rc=$?
+    trap - EXIT
+    set +e
+    printf '%s\n' "$rc" > EXIT_CODE
+    find . -type f ! -path ./SHA256SUMS.txt ! -path "./$LSB_JOBID.out" ! -path "./$LSB_JOBID.err" -print0 |
+        LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS.txt || rc=80
+    sha256sum --quiet -c SHA256SUMS.txt || rc=81
+    printf 'job=%s host=%s rc=%s dir=%s\n' "$LSB_JOBID" "$(hostname)" "$rc" "$PWD" >&3
+    exit "$rc"
+}
+trap finish EXIT
+exec >run.log 2>&1
+source "$HOME/anaconda3/etc/profile.d/conda.sh"
+conda activate "$HOME/anaconda3/envs/liftoff_lb"
+set -u
+[[ "$CONDA_PREFIX" == "$HOME/anaconda3/envs/liftoff_lb" ]]
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUTF8=1 PYTHONHASHSEED=0
+export PYTHONPATH="$PWD/src:$PWD" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+cfg=config/defaults.toml
+mp="$HOME/BrassiTrace/tools/miniprot-0.18/miniprot"
+printf 'start %s job=%s node=%s\n' "$(date -Is)" "$LSB_JOBID" "$(hostname)"
+sha256sum -c config/PHASE1_FREEZE.sha256
+printf '%s  %s\n' 63a7b65a5af0040309b97d35f468e34be3791aeeba961db64d73bc4dc3b9767a "$mp" | sha256sum -c -
+printf '{"kind":"SYNTHETIC_BENCHMARK","revision":"%s","job":"%s","queue":"%s","host":"%s","slots":12,"prefix":"%s","commands":"cluster/phase1.lsf","config":"%s"}\n' \
+  "$(cat REVISION)" "$LSB_JOBID" "$LSB_QUEUE" "$(hostname)" "$CONDA_PREFIX" "$cfg" > PARAMETERS.json
+python -m unittest discover -s tests -v > tests.log 2>&1 || { tail -60 tests.log; exit 1; }
+tail -4 tests.log
+echo "Prepare $(date -Is)"
+python -u benchmarks/tier1/prepare.py --config "$cfg" --out prep
+cp prep/INPUT_MANIFEST.tsv INPUT_MANIFEST.tsv
+echo "Simulate $(date -Is)"
+python -u benchmarks/tier1/simulate.py --config "$cfg" --templates prep/templates.json --out sim
+(cd sim && sha256sum -c --quiet SHA256SUMS.txt)
+cli() { python -u -m teboundaudit "$@"; }
+cli scan-loci --fasta sim/events.fa --genes sim/genes.gff3 --te sim/repeats.gff3 \
+  --species "Raphanus sativus" --assembly SYNTHETIC_BENCHMARK --sample tier1 --out scan
+echo "Projection $(date -Is)"
+cli project --scan scan --proteins prep/clean_host.faa --provenance prep/provenance.json --miniprot "$mp" --out project
+echo "Evidence $(date -Is)"
+cli audit-evidence --scan scan --project project --sj sim/sj.tab --full sim/full.bed12 --domains sim/domains.tsv --out evidence
+cli triage --evidence evidence --out result
+python benchmarks/tier1/baselines.py --config "$cfg" --features evidence/features.tsv --out baselines
+cli score --truth sim/truth.tsv --predictions result/audit.tsv --out score
+cli score --truth sim/truth.tsv --predictions baselines/overlap.tsv --out score_overlap --binary
+cli score --truth sim/truth.tsv --predictions baselines/naive.tsv --out score_naive
+echo "Homology-only sensitivity $(date -Is)"
+cli audit-evidence --scan scan --project project --out homology_evidence
+cli triage --evidence homology_evidence --out homology
+cli score --truth sim/truth.tsv --predictions homology/audit.tsv --out score_homology
+for d in prep sim scan project evidence result score baselines score_overlap score_naive homology_evidence homology score_homology; do
+    (cd "$d" && sha256sum -c --quiet SHA256SUMS.txt)
+done
+printf 'finished %s\n' "$(date -Is)"

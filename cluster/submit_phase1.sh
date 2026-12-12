@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 027
+root=/gss1/home/radishlab6014/workstation/TEBoundAudit
+cd -- "$root"
+command -v bsub >/dev/null
+sha256sum -c --quiet config/PHASE1_FREEZE.sha256
+test -z "$(git status --porcelain)"
+run=$(mktemp -d "$root/runs/p1.XXXXXXXX")
+git archive HEAD | tar -x -C "$run"
+git rev-parse HEAD > "$run/REVISION"
+cd "$run"
+printf 'run_dir=%s\n' "$run"
+bsub < cluster/phase1.lsf

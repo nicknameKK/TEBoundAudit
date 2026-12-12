@@ -1,0 +1,204 @@
+"""Shared I/O and coordinate conventions. The independent scorer does not import this."""
+import csv
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import time
+import tomllib
+from urllib.parse import unquote
+
+ROOT = Path(__file__).resolve().parents[2]
+DATA = ROOT if (ROOT / "config/defaults.toml").is_file() else Path(sys.prefix) / "share/teboundaudit"
+
+
+def digest(path):
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def key(*values):
+    return hashlib.sha256(json.dumps(values, separators=(",", ":")).encode()).hexdigest()
+
+
+def event_id(refhash, seqid, strand, members):
+    return "E" + key(refhash, seqid, strand, members)[:24]
+
+
+def encoded(v):
+    if v is None:
+        return "."
+    if isinstance(v, (list, dict, bool, tuple)):
+        return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+    return str(v)
+
+
+def dump(path, data):
+    Path(path).write_text(json.dumps(data, indent=2, ensure_ascii=False, default=str) + "\n", encoding="utf8")
+
+
+def load(path):
+    return json.loads(Path(path).read_text(encoding="utf8"))
+
+
+def table(path, rows, columns=None):
+    rows = list(rows)
+    fields = columns or list(dict.fromkeys(k for r in rows for k in r))
+    with open(path, "w", encoding="utf8", newline="") as f:
+        w = csv.writer(f, delimiter="\t", lineterminator="\n")
+        w.writerow(fields or ["event_id"])
+        for r in rows:
+            w.writerow([encoded(r.get(k)) for k in fields])
+
+
+def readtsv(path):
+    with open(path, encoding="utf8", newline="") as f:
+        yield from csv.DictReader(f, delimiter="\t")
+
+
+def open_text(path):
+    return (gzip.open if str(path).endswith(".gz") else open)(path, "rt", encoding="utf8")
+
+
+def fasta(path):
+    with open_text(path) as fh:
+        name, parts = None, []
+        for line in fh:
+            if line.startswith(">"):
+                if name is not None:
+                    yield name, "".join(parts).upper()
+                name, parts = line[1:].split()[0], []
+            elif line.strip():
+                if name is None:
+                    raise ValueError(f"Missing FASTA header in {path}")
+                parts.append(line.strip())
+        if name is not None:
+            yield name, "".join(parts).upper()
+
+
+class Stage:
+    def __init__(self, args):
+        self.out = Path(args.out).resolve()
+        self.cfg_path = Path(args.config).resolve()
+        self.cfg = tomllib.loads(self.cfg_path.read_text())
+        self.hash = digest(self.cfg_path)
+        self.params = dict(argv=sys.argv, options=vars(args), started=time.time(), config=self.cfg,
+                           config_sha256=self.hash, commands=[], job_id=os.getenv("LSB_JOBID"),
+                           host=os.uname().nodename, source_sha256={x.name: digest(x) for x in
+                           sorted(Path(__file__).parent.glob("*.py"))})
+        self.files = {}
+        self.out.mkdir(parents=True, exist_ok=False)
+        self.record(self.cfg_path)
+        self.log("started")
+
+    def record(self, *paths):
+        for path in paths:
+            if not path:
+                continue
+            p = Path(path).resolve(strict=True)
+            if p not in self.files:
+                self.files[p] = dict(path=str(p), bytes=p.stat().st_size, sha256=digest(p))
+
+    def previous(self, folder, name):
+        folder = Path(folder)
+        path = folder / name
+        self.record(path, folder / "PARAMETERS.json", folder / "SHA256SUMS.txt")
+        if load(folder / "PARAMETERS.json")["config_sha256"] != self.hash:
+            raise ValueError("Upstream configuration does not match this stage")
+        for line in (folder / "SHA256SUMS.txt").read_text().splitlines():
+            h, rel = line.split("  ", 1)
+            if digest(folder / rel) != h:
+                raise ValueError(f"Upstream file changed: {rel}")
+        return load(path)
+
+    def log(self, state):
+        with open(self.out / "run.log", "a") as f:
+            print(time.time(), state, file=f)
+        dump(self.out / "PARAMETERS.json", self.params)
+        table(self.out / "INPUT_MANIFEST.tsv", self.files.values())
+
+    def finish(self):
+        self.params["ended"] = time.time()
+        self.log("complete")
+        checksums(self.out)
+
+
+def checksums(out):
+    paths = sorted(p for p in out.rglob("*") if p.is_file() and p != out / "SHA256SUMS.txt")
+    (out / "SHA256SUMS.txt").write_text("".join(f"{digest(p)}  {p.relative_to(out)}\n" for p in paths))
+
+
+def attrs(s):
+    return {k: unquote(v) for attr in s.split(";") if "=" in attr for k, v in [attr.split("=", 1)]}
+
+
+def union(intervals):
+    ans = []
+    for a, b in sorted(intervals):
+        if b <= a:
+            continue
+        if ans and a <= ans[-1][1]:
+            ans[-1][1] = max(b, ans[-1][1])
+        else:
+            ans.append([a, b])
+    return ans
+
+
+def length(intervals):
+    return sum(b - a for a, b in union(intervals))
+
+
+def intersect(a, b):
+    return union((max(l, x), min(r, y)) for l, r in a for x, y in b if l < y and x < r)
+
+
+def minus(a, b):
+    result = union(a)
+    for x, y in union(b):
+        result = union(seg for l, r in result for seg in ((l, min(x, r)), (max(l, y), r)))
+    return result
+
+
+def distance(a, b):
+    return min((max(0, l-y, x-r) for l, r in a for x, y in b), default=None)
+
+
+def gaps(blocks):
+    return [[a[1], b[0]] for a, b in zip(blocks, blocks[1:]) if a[1] < b[0]]
+
+
+def rc(s):
+    return s.translate(str.maketrans("ATGC", "TACG"))[::-1]
+
+
+def orient(seq, strand):
+    return seq if strand == "+" else rc(seq)
+
+
+def seqpart(e, l, r):
+    return e["dna"][l-e["offset"]:r-e["offset"]]
+
+
+def orf(e, cds, phases=None):
+    strand = e["strand"]
+    coding = orient("".join(seqpart(e, a, b) for a, b in cds), strand)
+    motifs = []
+    for a, b in gaps(cds):
+        x = orient(seqpart(e, a, b), strand)
+        motifs.append(x[:2] + "-" + x[-2:])
+    if strand == "-":
+        motifs.reverse()
+    valid = True
+    total = 0
+    for idx in (range(len(cds)) if strand == "+" else reversed(range(len(cds)))):
+        if phases is not None and phases[idx] != (-total) % 3:
+            valid = False
+        total += cds[idx][1] - cds[idx][0]
+    stops = {"TAA", "TGA", "TAG"}
+    ptc = sum(coding[i:i+3] in stops for i in range(0, len(coding)-3, 3))
+    complete = (valid and not ptc and total % 3 == 0 and coding.startswith("ATG")
+                and coding[-3:] in stops and not set(coding) - set("ATGC"))
+    return dict(complete=complete, phase_ok=valid, ptc=ptc, motifs=motifs,
+                aa=total // 3 - int(coding[-3:] in stops and total % 3 == 0))
