@@ -334,7 +334,7 @@ def te_row(base, row, models, domains, cfg):
                 strong_host_elsewhere=bool(partial) and any(r["strong_host"] for r in details),
                 domain_ids=array(row["domain_ids"]), domain_aa=array(row["domain_aa"]),
                 domain_fraction=array(row["domain_fraction"]), transcript_state=row["transcript_state"],
-                suspect_interval0=array(row["suspect_interval0"]), terminal_te_bp=int(row["terminal_te_bp"]),
+                suspect_interval0=array(row["suspect_interval0"]), terminal_te_bp=max(m["terminal"] for m in models),
                 suspect_host_coverage=row["suspect_host_coverage"], models=details)
 
 

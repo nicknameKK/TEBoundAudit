@@ -38,6 +38,17 @@ def recovery_fixture():
 
 
 class ThemeChecks(unittest.TestCase):
+    def test_partial_table_uses_trace_for_terminal_length(self):
+        # The frozen top-level audit omits the per-model terminal attribute.
+        hits = [hit("LINE-ENDO", 1, 101)]
+        m = dict(model(hits), terminal=30)
+        b = dict(event_id="e", label="AMBIGUOUS_OR_INSUFFICIENT_EVIDENCE",
+                 domain_ids='["LINE-ENDO"]',domain_aa="[101]",domain_fraction="[0.202]",
+                 transcript_state="unobservable",suspect_interval0="[[0,30]]",suspect_host_coverage=".")
+        result = themes.te_row({"event_id":"e"},b,[m],{("e","t"):hits},DOMAIN)
+        self.assertTrue(result["partial_mask_rexdb"])
+        self.assertEqual(result["terminal_te_bp"],30)
+
     def test_original_coordinate_baseline_exact_boundary_and_unions(self):
         models = [("g", "t1", [[0, 50], [60, 110]]), ("g", "t2", [[0, 50], [120, 270]])]
         repeats = [(0, 6, "LTR", True), (3, 10, "LTR", True), (0, 6, "LTR", True),
