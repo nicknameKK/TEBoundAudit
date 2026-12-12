@@ -3,7 +3,7 @@ from urllib.parse import quote
 from contextlib import ExitStack
 from pathlib import Path
 from .draft import review
-from .common import digest
+from .common import digest, load
 from .common import DATA, dump, gaps, length, intersect, readtsv, table
 
 ABSTAIN = "AMBIGUOUS_OR_INSUFFICIENT_EVIDENCE"
@@ -303,14 +303,29 @@ def triage(args,st):
     with ExitStack() as stack:
         out = stack.enter_context(path.open("x"))
         handles = []
-        if getattr(args,"libraries",None):
+        config = load(Path(args.evidence)/"PARAMETERS.json")
+        bam_inputs = config.get("evidence_files",{}).get("bam",[])
+        if getattr(args,"libraries",None) or bam_inputs:
             import pysam
             from .features import libraries
-            st.record(args.libraries)
             prior = {r["path"]:r["sha256"] for r in readtsv(Path(args.evidence)/"INPUT_MANIFEST.tsv")}
-            if prior.get(str(Path(args.libraries).resolve())) != digest(args.libraries):
-                raise ValueError("Draft review requires the same library table as audit-evidence")
-            for sample,bam,mode in libraries(args.libraries):
+            if getattr(args,"libraries",None):
+                st.record(args.libraries)
+                if prior.get(str(Path(args.libraries).resolve())) != digest(args.libraries):
+                    raise ValueError("Draft review requires the same library table as audit-evidence")
+                records = libraries(args.libraries)
+            else:
+                modes = config["library_strand"]
+                records = []
+                for item in bam_inputs:
+                    name,sep,source = item.partition("=")
+                    if not sep:
+                        name,source = "default",name
+                    mode = modes[name] if isinstance(modes,dict) else modes
+                    records.append((name,Path(source).resolve(strict=True),mode))
+                if len({s for s,p,m in records}) != len(records):
+                    raise ValueError("Independent draft review requires one BAM per sample")
+            for sample,bam,mode in records:
                 if str(bam) not in prior:
                     raise ValueError("Unexpected draft review BAM")
                 handles.append((sample,stack.enter_context(pysam.AlignmentFile(str(bam),"rb",require_index=True)),mode))

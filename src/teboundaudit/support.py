@@ -100,9 +100,12 @@ def splice_competition(counts, model_introns, draft_introns=(), draft_novel_intr
     novel = draft-model if draft_novel_introns is None else set(map(tuple, draft_novel_introns))
     if not novel <= draft or novel & model:
         raise ValueError("Draft additions must be projected and absent from the input models")
+    # A validated projection may itself be intronless while replacing an
+    # original splice. Its explicitly supplied (empty) difference still counts.
+    has_draft = bool(draft) or (draft_introns is not None and draft_novel_introns is not None)
     accepted = model | draft
-    local = accepted if draft else set(map(tuple, local_introns or ()))
-    ignore = accepted if draft else accepted | set(map(tuple, skip_introns))
+    local = accepted if has_draft else set(map(tuple, local_introns or ()))
+    ignore = accepted if has_draft else accepted | set(map(tuple, skip_introns))
     totals = Counter()
     for intron in accepted:
         for endpoint in enumerate(intron):
@@ -117,7 +120,7 @@ def splice_competition(counts, model_introns, draft_introns=(), draft_novel_intr
         if not shared and not overlap:
             continue
         nearby = [edge for edge in shared if edge in local_edges]
-        scope = ("third" if draft else "te_local") if nearby or overlap else "remote"
+        scope = ("third" if has_draft else "te_local") if nearby or overlap else "remote"
         endpoints = []
         for side, coordinate in shared:
             canonical = totals[side, coordinate]
@@ -526,6 +529,7 @@ class Support:
         adjacent = [introns[-1 if side == "right" else 0] for _, side in extension if introns]
         span = cds[0][0], cds[-1][1]
         model = set(introns) | set(map(tuple, model_introns or ()))
+        has_draft = draft_introns is not None
         draft = set(map(tuple, draft_introns or ()))
         novel = sorted(draft-model if draft_novel_introns is None else set(map(tuple, draft_novel_introns)))
         if not set(novel) <= draft or set(novel) & model:
@@ -535,9 +539,10 @@ class Support:
             windows.append(tuple(draft_span))
         query_span = min(a for a, b in windows), max(b for a, b in windows)
         threshold = cfg["min_unique_reads_per_junction"]
-        competition = dict(model_introns=model, draft_introns=draft, draft_novel_introns=novel,
+        competition = dict(model_introns=model, draft_introns=draft if has_draft else None,
+                           draft_novel_introns=novel if has_draft else None,
                            local_introns=required+adjacent, skip_introns=skip,
-                           suspect_intervals=_union(draft_te_intervals) if draft else parts,
+                           suspect_intervals=_union(draft_te_intervals) if has_draft else parts,
                            min_fraction=cfg.get("min_alt_junction_ratio", .10))
         key = (seqid, strand)
         rows, sample_rows = [], []
@@ -553,7 +558,7 @@ class Support:
                          overlapping_fragments=None, host_fragments=None, host_covered_bp=None)
             if s.bams:
                 unique, cross, reach, raw = s.read_counts(key, cds, host_cds, boundaries, cfg, mode,
-                                                          query_span, cache=bool(draft))
+                                                          query_span, cache=has_draft)
                 if raw["bam_contig_present"]:
                     stats = raw
                 else:
@@ -568,6 +573,10 @@ class Support:
                     for j in s.sj_by_bin.get((*key, tile), ()):
                         if j[0] < query_span[1] and j[1] > query_span[0]:
                             counts[j] = max(counts[j], source[j])
+            # Draft review compares the complete original and projected paths.
+            # Per-model motif filtering below applies to positive transcription
+            # claims; it must not give the two members different denominators.
+            competing_counts = counts.copy() if has_draft else counts
             weak = Counter()
             for j in introns + skip:
                 weak[j] = s.weak.get(key, {}).get(j, 0)
@@ -599,7 +608,7 @@ class Support:
             # The independent-molecule and RNA fragment thresholds must not
             # borrow counts from one another or from a different library.
             rna_alt = {(d["start0"], d["end0"]): d for d in
-                       splice_competition(counts, min_reads=threshold, **competition)}
+                       splice_competition(competing_counts, min_reads=threshold, **competition)}
             fl_alt = {(d["start0"], d["end0"]): d for d in
                       splice_competition(full_sj, min_reads=cfg["min_full_length_molecules"],
                                          **competition)} if full_sj else {}
@@ -657,8 +666,8 @@ class Support:
                 sample=sample, transcript_id=tid, seqid=seqid, strand=strand, state=state,
                 support_mode=support_mode, draft_novel_introns0=novel,
                 draft_support_reads=[counts[j] for j in novel] if has_rna else None,
-                third_conflict_count=len(clashes) if draft else 0,
-                local_conflict_count=0 if draft else len(clashes),
+                third_conflict_count=len(clashes) if has_draft else 0,
+                local_conflict_count=0 if has_draft else len(clashes),
                 remote_alternative_count=len(remote),
                 minor_alternative_count=len(alternatives)-len(remote)-len(clashes),
                 max_alt_ratio=max((d["alt_ratio"] for d in rna_alt.values()
@@ -696,7 +705,7 @@ class Support:
             for j in alternatives:
                 alt, fl = rna_alt.get(j, {}), fl_alt.get(j, {})
                 row = dict(**common, kind="remote_alternative" if j in remote else "alternative",
-                           start0=j[0], end0=j[1], unique_reads=counts[j] if has_rna else None,
+                           start0=j[0], end0=j[1], unique_reads=competing_counts[j] if has_rna else None,
                            filtered_reads=None, full_count=full_sj[j] if has_full else None,
                            host_edge_reads=None)
                 row.update(alt)
