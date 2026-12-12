@@ -64,3 +64,12 @@ fix_id	string	存在唯一只读建议时的草案ID
 trace_id	string	逐事件完整判定记录键
 config_sha256	string	对应运行的冻结配置摘要
 domain_aa	array	各模型可信 TE 编码域的去重氨基酸并集长度
+parent_event_id	string	拆簇前的投影事件 ID
+split_subtype	string	裂分草案与间隔内 TE 的空间关系
+draft_added_bp	int	草案新增 CDS 碱基数
+draft_lost_bp	int	原 CDS 未被草案保留的碱基数
+draft_added_te_bp	int	草案新增 CDS 中明确 TE 并集长度
+draft_added_te_intervals0	array	新增 TE 编码区零基半开区间
+draft_te_in_intron_bp	int	成员间隔 TE 在草案内含子中的碱基数
+draft_review	string	HOLD_TE_OVERLAP、RNA_SUPPORTED_REVIEW 或 REVIEW_ONLY
+draft_rna_samples	array	逐样本通过全部新增边界与覆盖实证的样本 ID

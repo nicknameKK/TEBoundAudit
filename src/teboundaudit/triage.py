@@ -1,5 +1,9 @@
 """Conservative mutually exclusive decisions. No reference to scenario or truth."""
 from urllib.parse import quote
+from contextlib import ExitStack
+from pathlib import Path
+from .draft import review
+from .common import digest
 from .common import DATA, dump, gaps, length, intersect, readtsv, table
 
 ABSTAIN = "AMBIGUOUS_OR_INSUFFICIENT_EVIDENCE"
@@ -72,7 +76,7 @@ def _decide_context(obj, cfg):
     if veto:
         return abstain("homology_transcript_conflict")
     if not obj["has_te"]:
-        return abstain("repeat_class_unresolved")
+        return abstain("repeat_class_unresolved" if f.get("te_ids",True) else "no_repeat_after_refinement")
     if f["projection_status"] != "complete":
         return abstain("projection_unresolved")
     intact = all(m["strong"] and m["agrees"] and m["canonical"] and m["orf"]["complete"]
@@ -206,7 +210,7 @@ def decide(obj, cfg, transcript_rows=None):
                     "homology_transcript_conflict", "weak_positive", "projection_unresolved",
                     "te_exon_lacks_transcript_evidence", "ambiguous_paralog_or_tandem_split",
                     "multiple_artifact_hypotheses", "gray_zone_overlap_or_coverage",
-                    "repeat_class_unresolved", "insufficient_evidence")
+                    "repeat_class_unresolved", "no_repeat_after_refinement", "insufficient_evidence")
         reasons = {d["reason_code"] for d in decisions}
         aggregate["reason_code"] = next(r for r in priority if r in reasons)
         return aggregate,None
@@ -218,13 +222,13 @@ def decide(obj, cfg, transcript_rows=None):
     return aggregate,drafts[0]
 
 
-def write_draft(f,hit,out):
+def write_draft(f,hit,out,review_state="REVIEW_ONLY"):
     prefix = "review_"+f["event_id"]
     start,end = hit["cds"][0][0]+1,hit["cds"][-1][1]
     def add(kind,a,b,phase,attributes):
         print(f["seqid"],"TEBoundAudit",kind,a,b,".",f["strand"],phase,attributes,sep="\t",file=out)
     origin = ",".join(quote(x,safe="._-") for x in f["gene_ids"])
-    add("gene",start,end,".",f"ID={prefix};Derives_from={origin};event_id={f['event_id']};status=review_only")
+    add("gene",start,end,".",f"ID={prefix};Derives_from={origin};event_id={f['event_id']};status=review_only;draft_review={review_state}")
     add("mRNA",start,end,".",f"ID={prefix}.t;Parent={prefix}")
     n = 0
     for i,(a,b) in enumerate(hit["cds"][::1 if f["strand"]=="+" else -1],1):
@@ -240,7 +244,21 @@ def triage(args,st):
     st.record(DATA/"docs/AUDIT_SCHEMA.tsv")
     output, trace, transcripts = [], [], []
     path = st.out/"proposed_fixes.gff3"
-    with path.open("x") as out:
+    draft_rows = []
+    with ExitStack() as stack:
+        out = stack.enter_context(path.open("x"))
+        handles = []
+        if getattr(args,"libraries",None):
+            import pysam
+            from .features import libraries
+            st.record(args.libraries)
+            prior = {r["path"]:r["sha256"] for r in readtsv(Path(args.evidence)/"INPUT_MANIFEST.tsv")}
+            if prior.get(str(Path(args.libraries).resolve())) != digest(args.libraries):
+                raise ValueError("Draft review requires the same library table as audit-evidence")
+            for sample,bam,mode in libraries(args.libraries):
+                if str(bam) not in prior:
+                    raise ValueError("Unexpected draft review BAM")
+                handles.append((sample,stack.enter_context(pysam.AlignmentFile(str(bam),"rb",require_index=True)),mode))
         print("##gff-version 3",file=out)
         for obj in data:
             f = obj["f"]
@@ -250,7 +268,14 @@ def triage(args,st):
                     and draft["complete"] and not draft["ptc"] and not draft["fs"]
                     and all(m in st.cfg["transcript"]["canonical"] for m in draft["motifs"])
                     and not intersect(draft["cds"],[g[:2] for g in obj["others"]])):
-                res["fix_id"] = write_draft(f,draft,out)
+                annotations, rows = review(obj,draft,handles,st.cfg["transcript"])
+                res.update(annotations)
+                draft_rows.extend(rows)
+                if res["split_subtype"]:
+                    res["mechanism_tag"] = res["split_subtype"]
+                if res["draft_review"] == "HOLD_TE_OVERLAP":
+                    res["evidence_flags"] = res["evidence_flags"] + ["HOLD_TE_OVERLAP"]
+                res["fix_id"] = write_draft(f,draft,out,res["draft_review"])
             row = dict(**f,**res,trace_id=f["event_id"],config_sha256=st.hash)
             trace.append(dict(event_id=f["event_id"],**res,bridge_ok=obj["bridge_ok"],distinct=obj["distinct"],
                               representative_tids=obj.get("member_tids",f["transcript_ids"]),
@@ -262,3 +287,6 @@ def triage(args,st):
     dump(st.out/"audit.json",output)
     table(st.out/"decision_trace.tsv",trace)
     table(st.out/"transcript_decisions.tsv",transcripts)
+    table(st.out/"draft_support.tsv",draft_rows)
+    table(st.out/"draft_review.tsv",[r for r in output if r.get("fix_id")],
+          ["event_id","gene_ids","label","fix_id","split_subtype"]+[k for k in fields if k.startswith("draft_")])

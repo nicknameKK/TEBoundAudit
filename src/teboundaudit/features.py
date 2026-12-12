@@ -1,6 +1,12 @@
 """Derive per-event and transcript evidence, independent of benchmark labels."""
 from itertools import product
 import json
+import csv
+import os
+import multiprocessing
+from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor
+from .common import encoded, readtsv, orient
 from pathlib import Path
 from .common import (digest, load, table, union, length, intersect, minus, distance, gaps, orf, seqpart)
 from .support import Support
@@ -142,6 +148,14 @@ def select_context(reps, hits, cfg, projection_status, off_locus):
                 competing=any(m["competing"] for m in reps)), list(selected.values())
 
 
+def canonical_edges(e,cds,cfg):
+    edges = gaps(cds) + [[a[1],b[0]] for a,b in zip(cds,cds[2:])]
+    motifs = cfg["transcript"]["canonical"]
+    return {(l,r) for l,r in edges if r-l>=4 and
+            (lambda x: x[:2]+"-"+x[-2:] in motifs)(
+            orient(seqpart(e,l,l+2)+seqpart(e,r-2,r),e["strand"]))}
+
+
 def analyze(e, projection, support, cfg):
     H, O = cfg["homology"], cfg["overlap"]
     hits, aligned = hits_for(e, projection["hits"], cfg)
@@ -152,7 +166,8 @@ def analyze(e, projection, support, cfg):
             status = orf(e, cds, t["phases"])
             suspects = intersect(cds, e["te"])
             r = support.evaluate(e["seqid"],e["strand"],t["id"],cds,suspects,status["aa"],
-                                 attributes=t["attrs"]+";"+g["attrs"])
+                                 attributes=t["attrs"]+";"+g["attrs"],
+                                 canonical_junctions=canonical_edges(e,cds,cfg))
             for key, out in [("junction_rows",jrows),("domain_rows",drows)]:
                 for row in r.pop(key):
                     out.append({**row,"event_id":e["event_id"]})
@@ -219,6 +234,7 @@ def analyze(e, projection, support, cfg):
     m0 = reps[0]
     f = {k:e[k] for k in ("event_id","seqid","assembly_id","sample_id","strand","start0","end0",
                             "gene_ids","intergene_gaps_bp","intervening_te_bp","window_id","n_gap_bp")}
+    f["parent_event_id"] = e.get("parent_event_id",e["event_id"])
     def flat(k):
         return [v for m in models for v in m[k]]
     f.update(**obj["f"],transcript_ids=[m["tid"] for m in models],model_scope=[m["scope"] for m in models],
@@ -244,7 +260,10 @@ def analyze(e, projection, support, cfg):
              domain_aa=[m["domain_aa"] for m in models])
     for k in ("host_junction_reads","te_junction_reads","skip_junction_reads","terminal_crossing_reads","full_length_molecules"):
         f[k] = [m[k] for m in models]
-    obj.update(f=f,models=models,others=e["others"],te=e["te"],has_te=bool(e["te"]))
+    obj.update(f=f,models=models,others=e["others"],te=e["te"],has_te=bool(e["te"]),
+               member_ranges=[[g.get("a",min(x[0] for t in g["transcripts"] for x in t["cds"])),
+                               g.get("b",max(x[1] for t in g["transcripts"] for x in t["cds"]))]
+                              for g in e["genes"]])
     return obj,jrows,drows,checks
 
 
@@ -291,36 +310,120 @@ def projection_rows(st, project, scan_sha256, events):
         yield rows.pop(eid)
 
 
+def libraries(path):
+    """One BAM per biological library. Never mix an SJ export with these BAMs."""
+    from .support import LIBRARY_STRANDS
+    rows = []
+    names, paths = set(), set()
+    for r in readtsv(path):
+        sample, mode = r["sample"], r["library_strand"]
+        bam = Path(r["bam"]).resolve(strict=True)
+        if (not sample or "=" in sample or mode not in LIBRARY_STRANDS or
+                sample in names or bam in paths):
+            raise ValueError("Duplicate or invalid library "+sample)
+        names.add(sample)
+        paths.add(bam)
+        rows.append((sample,bam,mode))
+    if not rows:
+        raise ValueError("No libraries")
+    return rows
+
+
+def _open_worker(cfg, opts):
+    global _support, _cfg
+    _cfg = cfg
+    _support = Support(cfg,**opts)
+
+
+def _worker(task):
+    return analyze(*task,_support,_cfg)
+
+
+class Stream:
+    def __init__(self,stack,path):
+        self.out = csv.writer(stack.enter_context(path.open("x",encoding="utf8",newline="")),
+                              delimiter="\t",lineterminator="\n")
+        self.cols = []
+        stack.callback(self.end)
+
+    def end(self):
+        if not self.cols:
+            self.out.writerow(["event_id"])
+
+    def add(self,row):
+        if not self.cols:
+            self.cols = list(row)
+            self.out.writerow(self.cols)
+        if row.keys() != set(self.cols):
+            raise ValueError(f"Unexpected field change {row.keys() ^ set(self.cols)}")
+        self.out.writerow([encoded(row[k]) for k in self.cols])
+
+
 def evidence(args, st):
+    workers = getattr(args,"workers",1)
+    if not 1 <= workers <= min(20,int(os.getenv("LSB_DJOB_NUMPROC","20"))):
+        raise ValueError("Exceeded worker budget")
+    paths = {k:list(getattr(args,k)) for k in ("sj","full","bam","domains")}
+    modes = getattr(args,"library_strand",None)
+    if getattr(args,"libraries",None):
+        if paths["bam"] or paths["sj"] or modes:
+            raise ValueError("Provide the library table alone for BAM evidence")
+        st.record(args.libraries)
+        records = libraries(args.libraries)
+        paths["bam"] = [f"{s}={p}" for s,p,_ in records]
+        modes = {s:m for s,_,m in records}
+    files = [Path(x.split("=",1)[-1]).resolve(strict=True) for group in paths.values() for x in group]
+    bams = [Path(x.split("=",1)[-1]).resolve(strict=True) for x in paths["bam"]]
+    for p in bams:
+        files.append(next(x for x in (Path(str(p)+".bai"),p.with_suffix(".bai"),
+                                     Path(str(p)+".csi"),p.with_suffix(".csi")) if x.is_file()))
+    files = list(dict.fromkeys(files))
+    stamps = {p:(p.stat().st_size,p.stat().st_mtime_ns) for p in files}
+    with ThreadPoolExecutor(max_workers=min(4,workers)) as pool:
+        list(pool.map(st.record,files))
+    hashes = {p:st.files[p]["sha256"] for p in files}
+    if getattr(args,"libraries",None) and len({hashes[p] for p in bams}) != len(bams):
+        raise ValueError("Duplicate BAM under different samples")
+    st.params.update(evidence_files=paths,library_strand=modes or st.cfg["transcript"]["library_strand"],
+                     workers=workers)
+    opts = dict(**paths,library_strand=modes,input_digests=hashes)
     scan = st.previous(args.scan,"scan.json")
     projections = projection_rows(st,args.project,digest(Path(args.scan)/"scan.json"),scan["events"])
-    paths = {}
-    for k in ("sj","full","bam","domains"):
-        paths[k] = []
-        seen = set()
-        for p in getattr(args,k):
-            src = Path(p.split("=",1)[-1])
-            st.record(src)
-            sha = st.files[src.resolve()]["sha256"]
-            if sha not in seen:
-                paths[k].append(p)
-                seen.add(sha)
-    st.params["evidence_files"] = paths
-    sup = Support(st.cfg,**paths)
-    features, js, ds, os = [], [], [], []
-    with (st.out/"evidence.json").open("x",encoding="utf8") as out:
+    tasks = zip(scan["events"],projections,strict=True)
+    with ExitStack() as stack:
+        if workers == 1:
+            sup = Support(st.cfg,**opts)
+            stack.callback(sup.close)
+            results = (analyze(e,p,sup,st.cfg) for e,p in tasks)
+        else:
+            pool = stack.enter_context(multiprocessing.get_context("fork").Pool(
+                workers,initializer=_open_worker,initargs=(st.cfg,opts)))
+            results = pool.imap(_worker,tasks,chunksize=12)
+        features = []
+        tables = {k:Stream(stack,st.out/(k+".tsv")) for k in
+                  ("junctions","domains","review_auxiliary","orf_checks","sample_support")}
+        out = stack.enter_context((st.out/"evidence.json").open("x",encoding="utf8"))
         out.write("[")
-        for e,pr in zip(scan["events"],projections,strict=True):
-            if e["event_id"] != pr["event_id"]:
+        for i,(obj,j,d,o) in enumerate(results):
+            eid = obj["f"]["event_id"]
+            if eid != scan["events"][i]["event_id"]:
                 raise ValueError("Event mismatch")
-            obj,j,d,o = analyze(e,pr,sup,st.cfg)
-            if features:
+            for m in obj["models"]:
+                for sample in m.pop("sample_rows",[]):
+                    tables["sample_support"].add(dict(event_id=eid,**sample))
+            if i:
                 out.write(",\n")
             json.dump(obj,out,ensure_ascii=False,separators=(",",":"))
             features.append(obj["f"])
-            js.extend(j)
-            ds.extend(d)
-            os.extend(o)
+            for row in j:
+                tables["junctions"].add(row)
+            for row in d:
+                tables["review_auxiliary" if row["status"]=="auxiliary" else "domains"].add(row)
+            for row in o:
+                tables["orf_checks"].add(row)
+            if (i+1)%100==0:
+                print("audited",i+1,flush=True)
         out.write("]\n")
-    for name,rows in [("features",features),("junctions",js),("domains",ds),("orf_checks",os)]:
-        table(st.out/(name+".tsv"),rows)
+    table(st.out/"features.tsv",features)
+    if any((p.stat().st_size,p.stat().st_mtime_ns)!=stamp for p,stamp in stamps.items()):
+        raise ValueError("Evidence changed while processing")

@@ -15,7 +15,7 @@ import subprocess
 
 from benchmarks.tier1 import prepare
 from teboundaudit.common import Stage, checksums, digest, orient, table
-from teboundaudit.support import _domains, _TE
+from teboundaudit.support import _domains, domain_kind
 
 
 # Source: p1.mdARXBWJ/prep/INPUT_MANIFEST.tsv.
@@ -108,8 +108,8 @@ def annotations(library, path):
         names = [line.split()[1] for line in f if line.startswith("NAME ")]
     if not names or len(names) != len(set(names)):
         raise ValueError("missing or duplicate HMM NAME in "+library)
-    return {name: dict(library=library, name=name, recognized=bool(_TE.search(name)),
-                       review_auxiliary=bool(re.search(r"-(?:CHD|HEL[12])$", name, re.I)))
+    return {name: dict(library=library, name=name, recognized=domain_kind(name)=="core",
+                       review_auxiliary=domain_kind(name)=="auxiliary")
             for name in names}
 
 

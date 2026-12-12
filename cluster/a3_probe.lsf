@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_a3_probe
+#BSUB -n 2
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+source "${LS_SUBCWD:?}/cluster/a3_env.sh"
+[[ "$LSB_DJOB_NUMPROC" == 2 && "$key" == probe && -f regression/summary.tsv ]]
+python -u cluster/strand_probe.py --pilot "$pilot" --out strand
+cat strand/diagnostics.tsv

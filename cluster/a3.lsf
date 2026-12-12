@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_a3_regression
+#BSUB -n 12
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+source "${LS_SUBCWD:?}/cluster/a3_env.sh"
+[[ "$LSB_DJOB_NUMPROC" == 12 ]]
+case "$key" in
+    regression)
+        python -m unittest discover -s tests -v > tests.log 2>&1 || { tail -70 tests.log; exit 1; }
+        tail -4 tests.log
+        bash cluster/a3_regress.sh
+        cat regression/summary.tsv
+        ;;
+    refine)
+        [[ -f regression/summary.tsv && "$(cat "$pilot/SEQID")" == Chr1 ]]
+        cli refine --scan "$pilot/scan" --project "$pilot/project" --out refined
+        wc -l refined/{events,edges,models}.tsv
+        ;;
+    A|B)
+        extra=()
+        worker=1
+        if [[ "$key" == B ]]; then
+            (cd strand && sha256sum --quiet -c SHA256SUMS.txt)
+            [[ "$(wc -l < strand/libraries.tsv)" -eq 14 ]]
+            extra=(--libraries strand/libraries.tsv)
+            worker=10
+        fi
+        (cd "$pilot/domains" && sha256sum --quiet -c SHA256SUMS.txt)
+        mkdir "$key"
+        cli audit-evidence --scan refined --project refined --workers "$worker" \
+          --domains "$pilot/domains/viridiplantae.domtblout" --domains "$pilot/domains/tir.domtblout" \
+          "${extra[@]}" --out "$key/evidence"
+        cli triage --evidence "$key/evidence" "${extra[@]}" --out "$key/result"
+        wc -l "$key"/result/audit.tsv "$key"/evidence/sample_support.tsv
+        (cd "$key/result" && sha256sum --quiet -c SHA256SUMS.txt)
+        ;;
+    *) exit 2 ;;
+esac

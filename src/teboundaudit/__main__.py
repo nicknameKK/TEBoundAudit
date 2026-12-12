@@ -16,6 +16,7 @@ def main(argv=None):
     subs.add_parser("score",help="Independent benchmark scoring")
     for name,arguments in [("scan-loci",("fasta","genes","te","species","assembly","sample")),
                            ("project",("scan","proteins","provenance")),
+                           ("refine",("scan","project")),
                            ("audit-evidence",("scan","project")),("triage",("evidence",))]:
         sub = subs.add_parser(name)
         sub.add_argument("--out",required=True)
@@ -31,7 +32,11 @@ def main(argv=None):
                              help="Check single-gene no-hit calls against an isolated core if neighbors compete")
             sub.add_argument("--miniprot",default="miniprot")
             sub.add_argument("--threads",type=int)
+        if name in ("audit-evidence","triage"):
+            sub.add_argument("--libraries", help="TSV sample, bam, library_strand. Use each library once.")
         if name=="audit-evidence":
+            sub.add_argument("--workers", type=int,default=1)
+            sub.add_argument("--library-strand",choices=["unstranded","fr-firststrand","fr-secondstrand"])
             for opt in ("sj","bam","full","domains"):
                 sub.add_argument("--"+opt,action="append",default=[],metavar="[SAMPLE=]FILE")
     args = p.parse_args(argv)
@@ -39,9 +44,10 @@ def main(argv=None):
     from .projection import project
     from .features import evidence
     from .triage import triage
+    from .refine import refine
     st = Stage(args)
     try:
-        {"scan-loci":scan,"project":project,"audit-evidence":evidence,"triage":triage}[args.command](args,st)
+        {"scan-loci":scan,"project":project,"refine":refine,"audit-evidence":evidence,"triage":triage}[args.command](args,st)
         st.params["status"] = "SUCCESS"
         st.finish()
     except Exception as exc:

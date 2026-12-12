@@ -105,8 +105,16 @@ class Stage:
         folder = Path(folder)
         path = folder / name
         self.record(path, folder / "PARAMETERS.json", folder / "SHA256SUMS.txt")
-        if load(folder / "PARAMETERS.json")["config_sha256"] != self.hash:
-            raise ValueError("Upstream configuration does not match this stage")
+        prior = load(folder / "PARAMETERS.json")
+        if prior["config_sha256"] != self.hash:
+            # Only unchanged raw scan/projection evidence may cross the a2/a3 boundary.
+            cfg = {**self.cfg, "transcript":dict(self.cfg["transcript"])}
+            cfg["transcript"].pop("library_strand",None)
+            if (name not in ("scan.json","project.json") or
+                    prior["config_sha256"] != "a7111f238b41f271c8b3e1efeebf787d0958d6fee1df380a256b0d7af7999993"
+                    or cfg != prior.get("config")):
+                raise ValueError("Upstream configuration does not match this stage")
+            self.params.setdefault("compatible_inputs",{})[str(path)] = prior["config_sha256"]
         for line in (folder / "SHA256SUMS.txt").read_text().splitlines():
             h, rel = line.split("  ", 1)
             if digest(folder / rel) != h:

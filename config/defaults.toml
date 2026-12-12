@@ -92,6 +92,8 @@ require_complete_orf = true
 require_canonical_splice = true
 
 [transcript]
+# Overrides are sample-specific. Unstranded aligns without mate-based strand assignment.
+library_strand = "unstranded"
 canonical = ["GT-AG"]
 min_unique_host_reads = 5
 min_unique_reads_per_junction = 3
