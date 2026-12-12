@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_a3_cases
+#BSUB -n 2
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+set -eo pipefail
+umask 027
+cd "${LS_SUBCWD:?}"
+exec > run.log 2>&1
+echo "start $(date -Is) job=$LSB_JOBID host=$(hostname)"
+source "$HOME/anaconda3/etc/profile.d/conda.sh"
+conda activate "$HOME/anaconda3/envs/liftoff_lb"
+set -u
+[[ "$LSB_DJOB_NUMPROC" == 2 && "$LSB_QUEUE" == normal ]]
+source_run=$(cat SOURCE)
+export PYTHONPATH="$source_run/src:$source_run" PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
+(cd "$source_run" && sha256sum --quiet -c SHA256SUMS.txt)
+python -u a3_cases.py
+echo "end $(date -Is)"
+name=$(basename "$PWD")
+find . -type f ! -path ./SHA256SUMS.txt ! -path "./$LSB_JOBID.out" ! -path "./$LSB_JOBID.err" -print0 |
+    LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+sha256sum --quiet -c SHA256SUMS.txt
+(cd .. && tar --exclude="$name/$LSB_JOBID.out" --exclude="$name/$LSB_JOBID.err" -czf "$name.tar.gz" "$name"
+ sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
