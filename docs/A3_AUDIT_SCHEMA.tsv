@@ -1,0 +1,75 @@
+field	type	meaning
+event_id	string	唯一事件键，完整参考和成员元组可重算
+sample_id	string	样本或独立审计空间
+assembly_id	string	参考组装及发行版本
+seqid	string	参考序列名
+start0	int	事件基因并集最左位置，含
+end0	int	最右边界，不含
+strand	string	正链或负链
+gene_ids	array	按转录方向排列的全部成员ID
+transcript_ids	array	逐成员全部转录本ID
+model_scope	array	每转录本的外显子来源，显式exon或CDS代理
+intergene_gaps_bp	array	相邻基因间隔长度
+intervening_te_bp	array	各间隔内明确TE的并集长度
+n_gap_bp	int	事件与恢复区内N总长度
+window_id	string	局部未屏蔽窗口及坐标换算表键
+te_ids	array	涉及的重复记录ID
+te_classes	array	规范化分类及不确定标志
+te_distance_bp	int	最近明确TE至模型的非负距离，相交记0
+exon_te_bp	array	逐外显子TE重叠并集长度
+cds_te_bp	array	逐编码片段TE重叠并集长度
+intron_te_bp	array	逐内含子TE重叠并集长度
+cds_bp	array	逐转录本CDS长度
+cds_te_fraction	array	逐转录本明确TE并集除以CDS长度
+suspect_interval0	array	候选段区间列表，0基半开
+local_te_fraction	array	各候选编码段明确TE占比
+uncertain_repeat_bp	int	未分类重复与事件的重叠并集长度
+projection_status	string	搜索完成度、截流或失败原因
+host_ref_ids	array	外部参考蛋白ID和来源键
+projection_ids	array	选中及竞争投影原表键
+query_length_aa	array	逐查询蛋白长度
+aa_identity	array	逐命中氨基酸一致性
+score_margin	array	竞争命中相对得分差
+query_segments0	array	按投影和基因记录的氨基酸区间集
+member_query_coverage	array	每成员在同一参考上的覆盖比例
+model_cds_coverage	array	每模型CDS被宿主投影覆盖的比例
+union_query_coverage	float	最佳同一查询下的并集覆盖比例
+coverage_gain	float	并集覆盖减最佳单段，或恢复后减原模型
+max_shorter_overlap	float	参考蛋白区间两两交集占各短段的最大比例
+max_query_gap_fraction	float	相邻段最大未覆盖氨基酸间隙除以查询长度
+ordered_n_to_c	bool	是否沿生物学方向有序
+single_projection_bridge	bool	是否由一条投影跨过所有候选间隔
+suspect_host_coverage	float	疑段被宿主投影覆盖的比例
+boundary_delta_bp	array	各编码边界与对应投影的有向偏移
+recovered_intervals0	array	可能恢复的宿主编码区间
+recovered_aa	int	新增保守氨基酸数
+orf_complete	array	原模型、投影和拟修复模型的完整性
+ptc_counts	array	各链提前终止数
+frameshift_counts	array	各投影移码数
+splice_motifs	array	按转录方向的供受体序列
+transcript_state	string	未提供、不可测、低表达、可测零、弱阳性或已支持
+host_junction_reads	array	逐样本宿主接头唯一支持数
+te_junction_reads	array	逐样本每个必需TE接头的唯一支持数
+skip_junction_reads	array	逐样本跳过疑段的接头支持数
+terminal_crossing_reads	array	逐样本同外显子末端跨界支持数
+full_length_molecules	array	独立全长分子数及对应链键
+domain_ids	array	定位明确的TE域及来源证据键
+domain_fraction	array	域氨基酸并集占模型蛋白的比例
+protected	bool	是否触发真实外显子化或驯化保护
+label	enum	七个互斥主标签之一
+mechanism_tag	string	具体机制或阴性亚型
+reason_code	string	弃权必填唯一原因，其他类别为空
+evidence_flags	array	全部触发条件、冲突与警示
+fix_id	string	存在唯一只读建议时的草案ID
+trace_id	string	逐事件完整判定记录键
+config_sha256	string	对应运行的冻结配置摘要
+domain_aa	array	各模型可信 TE 编码域的去重氨基酸并集长度
+parent_event_id	string	拆簇前的投影事件 ID
+split_subtype	string	裂分草案与间隔内 TE 的空间关系
+draft_added_bp	int	草案新增 CDS 碱基数
+draft_lost_bp	int	原 CDS 未被草案保留的碱基数
+draft_added_te_bp	int	草案新增 CDS 中明确 TE 并集长度
+draft_added_te_intervals0	array	新增 TE 编码区零基半开区间
+draft_te_in_intron_bp	int	成员间隔 TE 在草案内含子中的碱基数
+draft_review	string	HOLD_TE_OVERLAP、RNA_SUPPORTED_REVIEW 或 REVIEW_ONLY
+draft_rna_samples	array	逐样本通过全部新增边界与覆盖实证的样本 ID

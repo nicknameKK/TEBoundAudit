@@ -1,5 +1,6 @@
 """Derive per-event and transcript evidence, independent of benchmark labels."""
 from itertools import product
+from copy import copy
 import json
 import csv
 import os
@@ -156,7 +157,41 @@ def canonical_edges(e,cds,cfg):
             orient(seqpart(e,l,l+2)+seqpart(e,r-2,r),e["strand"]))}
 
 
+def candidate_introns(obj, hit):
+    """Only a structurally validated repair can explain an apparent splice clash."""
+    original = {tuple(j) for m in obj["models"] for j in gaps(m["cds"])}
+    proposed = {tuple(j) for j in gaps(hit["cds"])}
+    prior = [block for m in obj["models"] for block in m["cds"]]
+    span = union(hit["cds"]+prior)
+    extra = minus(hit["cds"],prior)
+    return dict(draft_introns=proposed, draft_novel_introns=proposed-original,
+                model_introns=original, draft_te_intervals=intersect(extra,obj["te"]),
+                draft_span=(span[0][0],span[-1][1]))
+
+
 def analyze(e, projection, support, cfg):
+    # The first pass sees all structural evidence but cannot access any sample.
+    # Only the second pass queries BAM, SJ or full-length molecules.
+    from .triage import recovery_candidate
+    if not isinstance(support,Support):
+        return _analyze(e,projection,support,cfg,{})
+    structural = copy(support)
+    structural.samples = {}
+    first = _analyze(e,projection,structural,cfg,{})
+    candidate, hit = recovery_candidate(first[0],cfg)
+    opts = candidate_introns(first[0],hit) if hit else {}
+    result = _analyze(e,projection,support,cfg,opts) if support.samples else first
+    obj = result[0]
+    obj["structural_draft"] = hit
+    obj["f"]["recovery_candidate"] = candidate
+    obj["f"]["rna_sample_order"] = sorted(support.samples)
+    obj["f"]["draft_novel_introns0"] = sorted(opts.get("draft_novel_introns",()))
+    obj["f"]["draft_support_reads"] = (obj["models"][0].get("draft_support_reads",[]) if hit else [])
+    obj["f"]["remote_alternative_count"] = sum(m.get("remote_alternative_count",0) for m in obj["models"])
+    return result
+
+
+def _analyze(e, projection, support, cfg, splice_context):
     H, O = cfg["homology"], cfg["overlap"]
     hits, aligned = hits_for(e, projection["hits"], cfg)
     models, jrows, drows, checks = [], [], [], []
@@ -167,7 +202,7 @@ def analyze(e, projection, support, cfg):
             suspects = intersect(cds, e["te"])
             r = support.evaluate(e["seqid"],e["strand"],t["id"],cds,suspects,status["aa"],
                                  attributes=t["attrs"]+";"+g["attrs"],
-                                 canonical_junctions=canonical_edges(e,cds,cfg))
+                                 canonical_junctions=canonical_edges(e,cds,cfg),**splice_context)
             for key, out in [("junction_rows",jrows),("domain_rows",drows)]:
                 for row in r.pop(key):
                     out.append({**row,"event_id":e["event_id"]})

@@ -1,7 +1,7 @@
 """Post-decision review of proposed CDS. Counts never feed host ranking."""
 from collections import Counter, defaultdict
 from .common import gaps, length, intersect, minus, union
-from .support import read_strand, _aligned
+from .support import read_strand, _aligned, splice_competition
 
 
 def geometry(obj, hit):
@@ -62,7 +62,7 @@ def assess(obj, hit, sample, fragments, cfg):
     anchor = cfg["min_anchor_bp"]
     threshold = cfg["min_unique_reads_per_junction"]
     for blocks,splice in fragments:
-        links.update(splice.intersection(novel+lost))
+        links.update(splice)
         for x in edges:
             if any(a<=x-anchor and b>=x+anchor for a,b in blocks):
                 cross[x] += 1
@@ -70,7 +70,12 @@ def assess(obj, hit, sample, fragments, cfg):
             depth.update(range(a,b))
     def coverage(ranges,n):
         return sum(depth[x]>=n for a,b in ranges for x in range(a,b))
+    alternatives = splice_competition(links,original,projected,novel,min_reads=threshold,
+                                      min_fraction=cfg["min_alt_junction_ratio"],suspect_intervals=te)
+    third = [v for v in alternatives if v["conflict"]]
     reasons = []
+    if third:
+        reasons.append("third_splice_competition")
     if terminal:
         reasons.append("terminal_cds_not_resolved_by_rna")
     if not novel or not all(motifs[j] in cfg["canonical"] and links[j]>=threshold for j in novel):
@@ -87,7 +92,9 @@ def assess(obj, hit, sample, fragments, cfg):
                 original_reads=[links[j] for j in lost],edges0=edges,crossing_reads=[cross[x] for x in edges],
                 added_bp=length(added),added_covered_bp=coverage(added,1),added_bp_at_threshold=coverage(added,threshold),
                 added_te_bp=length(te),te_covered_bp=coverage(te,1),te_bp_at_threshold=coverage(te,threshold),
-                terminal=terminal,supported=not reasons,limitations=reasons)
+                terminal=terminal,supported=not reasons,limitations=reasons,
+                third_conflict_count=len(third),third_junctions=alternatives,
+                draft_support_reads=[links[j] for j in novel])
 
 
 def review(obj,hit,handles,cfg):
@@ -95,11 +102,13 @@ def review(obj,hit,handles,cfg):
     rows = []
     f = obj["f"]
     for sample,h,mode in handles:
-        frags = read_features(h,f["seqid"],f["strand"],mode,hit["cds"],cfg)
+        scope = union(hit["cds"]+[s for m in obj["models"] for s in m["cds"]])
+        frags = read_features(h,f["seqid"],f["strand"],mode,scope,cfg)
         r = assess(obj,hit,sample,frags,cfg)
+        r["library_strand"] = mode
         rows.append(r)
         if r["supported"]:
             fields["draft_rna_samples"].append(sample)
-    if fields["draft_rna_samples"]:
-        fields["draft_review"] = "RNA_SUPPORTED_REVIEW"
+    if fields["draft_rna_samples"] and fields["draft_added_te_bp"]:
+        fields["draft_review"] = "RNA_SUPPORTED_RECOVERY"
     return fields,rows

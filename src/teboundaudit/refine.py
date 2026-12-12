@@ -1,7 +1,7 @@
 """Partition scan components on evidence from the original, isolated projections.
 
-This stage does not run an aligner. Genomic coordinates and query intervals are
-inherited unchanged. Child windows and repeat masks are computed from the scan.
+Child windows and repeat masks are computed from the scan. By default alignments
+are inherited. Optional targeted reprojection never changes component membership.
 """
 from collections import defaultdict
 from contextlib import ExitStack
@@ -11,9 +11,11 @@ from pathlib import Path
 import re
 import shutil
 
-from .common import digest, encoded, event_id, gaps, intersect, length, load, seqpart, table, union
+from .common import (attrs, digest, encoded, event_id, gaps, intersect, length, load,
+                     open_text, readtsv, seqpart, table, union)
 from .features import hits_for, projection_rows
 from .loci import REJECT_COLUMNS
+from .reproject import comparison, eligible, rerun_windows
 
 
 EVENT_FIELDS = ("event_id", "sample_id", "assembly_id", "seqid", "start0", "end0", "strand",
@@ -185,6 +187,63 @@ def writer(stack,out,name,fields):
     return lambda row: w.writerow([encoded(row[k]) for k in fields])
 
 
+MOVED = "outside_te_window_after_refinement"
+OWNER_FIELDS = ("gene_id","scope","reason","event_id","parent_event_id","seqid","strand","start0","end0")
+
+
+def child_scope(child):
+    """Uncertain repeats remain in scope. A discarded edge alone is not a repeat."""
+    return MOVED if len(child["gene_ids"]) == 1 and not child["repeats"] else "candidate"
+
+
+def previous_ownership(src,refhash,st):
+    """Recover coordinates omitted from legacy excluded.tsv via its verified GFF3."""
+    path = src/"excluded.tsv"
+    if not path.is_file():
+        return {}
+    st.record(path)
+    rows = list(readtsv(path))
+    if not rows:
+        return {}
+    requested = {r["gene_id"]:r["reason"] for r in rows}
+    if len(requested) != len(rows):
+        raise ValueError("Duplicate excluded gene")
+    parameters = load(src/"PARAMETERS.json")
+    options = parameters["options"]
+    source = Path(options["genes"])
+    if not source.is_absolute():
+        source = src.parent/source
+    source = source.resolve(strict=True)
+    manifest = src/"INPUT_MANIFEST.tsv"
+    st.record(source,manifest)
+    expected = {r["path"]:r["sha256"] for r in readtsv(manifest)}
+    if expected.get(str(source)) != st.files[source]["sha256"]:
+        raise ValueError("GFF3 differs from the original scan manifest")
+    ownership = {}
+    with open_text(source) as f:
+        for line in f:
+            if line.startswith("##FASTA"):
+                break
+            if not line.strip() or line.startswith("#"):
+                continue
+            fields = line.rstrip("\r\n").split("\t")
+            if (len(fields)!=9 or fields[2].lower()!="gene" or
+                    (options.get("seqid") and fields[0]!=options["seqid"])):
+                continue
+            gid = attrs(fields[8]).get("ID")
+            if gid not in requested:
+                continue
+            if gid in ownership:
+                raise ValueError(f"Ambiguous excluded gene {gid}")
+            seq,strand,a,b = fields[0],fields[6],int(fields[3])-1,int(fields[4])
+            eid = event_id(refhash,seq,strand,[[gid,a,b]])
+            ownership[gid] = dict(gene_id=gid,scope=requested[gid],reason=requested[gid],event_id=eid,
+                                  parent_event_id=None,seqid=seq,strand=strand,start0=a,end0=b)
+    if ownership.keys() != requested.keys():
+        raise ValueError("Could not trace all excluded genes to the scanned annotation")
+    return ownership
+
+
 def refine(args,st):
     src,project = Path(args.scan),Path(args.project)
     scan = st.previous(src,"scan.json")
@@ -192,15 +251,22 @@ def refine(args,st):
     parents = scan["events"]
     rows = projection_rows(st,project,scan_sha,parents)
     refhash = scan["genome_sha256"]
+    reproject = bool(getattr(args,"reproject",False))
     st.params.update(parent_scan_sha256=scan_sha,edge_order="transcription_5prime_to_3prime",
-                     projection_scope="inherited_parent_window",parent_count=len(parents))
-    for name,fields in (("excluded",["gene_id","reason"]),("rejected_models",REJECT_COLUMNS)):
-        path = src/(name+".tsv")
-        if path.is_file():
-            st.record(path)
-            shutil.copyfile(path,st.out/path.name)
-        else:
-            table(st.out/path.name,[],fields)
+                     projection_scope="targeted_reprojection" if reproject else "inherited_parent_window",
+                     parent_count=len(parents),reproject=reproject,
+                     selection="confirmed TE, complete parent search, no local hit, off-locus competition")
+    rejected = src/"rejected_models.tsv"
+    if rejected.is_file():
+        st.record(rejected)
+        shutil.copyfile(rejected,st.out/rejected.name)
+    else:
+        table(st.out/rejected.name,[],REJECT_COLUMNS)
+    ownership = previous_ownership(src,refhash,st)
+    excluded_ids = {r["event_id"] for r in ownership.values()}
+    prior_excluded = len(ownership)
+    if len(excluded_ids) != prior_excluded:
+        raise ValueError("Nonunique original excluded event IDs")
     tables = {
         "events":EVENT_FIELDS, "windows":(*EVENT_FIELDS,"offset","end"),
         "edges":EDGE_FIELDS,"gaps":("event_id","start0","end0"),
@@ -211,15 +277,14 @@ def refine(args,st):
                        "end0","parent_offset0","child_offset0"),
         "lineage":("parent_event_id","event_id","parent_gene_ids","gene_ids","seqid","strand",
                    "start0","end0","parent_window_id","window_id","parent_offset0","offset",
-                   "local_repeat_state","projection_status","off_locus","retained_hits"),
+                   "local_repeat_state","projection_status","off_locus","retained_hits","scope",
+                   "projection_scope"),
     }
-    ids, owners = set(), {}
+    components, ids, pending, selected = set(),set(),[],[]
     edge_count,cut_count = 0,0
     with ExitStack() as stack:
         writers = {name:writer(stack,st.out,name,fields) for name,fields in tables.items()}
         fa = stack.enter_context((st.out/"windows.fa").open("x"))
-        pfile = stack.enter_context((st.out/"project.json").open("x",encoding="utf8"))
-        pfile.write('{"events":[')
         with (st.out/"scan.json").open("x",encoding="utf8") as sfile:
             sfile.write('{"events":[')
             for parent,pr in zip(parents,rows,strict=True):
@@ -230,35 +295,55 @@ def refine(args,st):
                 for group in groups:
                     child,runs = child_event(parent,group,refhash,st.cfg)
                     eid = child["event_id"]
-                    if eid in ids or any(gid in owners for gid in child["gene_ids"]):
+                    if (eid in components or eid in excluded_ids or
+                            any(gid in ownership for gid in child["gene_ids"])):
                         raise ValueError("Duplicate refined event or gene ownership")
+                    scope = child_scope(child)
+                    components.add(eid)
+                    for gene in group:
+                        gid = gene["id"]
+                        ownership[gid] = dict(gene_id=gid,scope=scope,event_id=eid,parent_event_id=pid,
+                                              reason=scope if scope!= "candidate" else None,
+                                              seqid=child["seqid"],strand=child["strand"],
+                                              start0=gene["a"],end0=gene["b"])
                     entry,mapping = inherit_projection(parent,child,pr,st.cfg)
                     for row in mapping:
                         writers["hit_lineage"](row)
-                    scan_tables(child,runs,writers)
                     state = "confirmed" if child["te"] else "uncertain_only" if child["uncertain"] else "none"
-                    writers["lineage"](dict(child,parent_gene_ids=parent["gene_ids"],
-                                             parent_offset0=parent["offset"],local_repeat_state=state,
-                                             projection_status=entry["status"],off_locus=entry["off_locus"],
-                                             retained_hits=len(entry["hits"])))
+                    metadata = {k:child[k] for k in tables["lineage"] if k in child}
+                    metadata.update(parent_gene_ids=parent["gene_ids"],parent_offset0=parent["offset"],
+                                    local_repeat_state=state,scope=scope)
+                    choose = scope == "candidate" and eligible(child,entry)
+                    pending.append((metadata,entry,choose))
+                    if scope != "candidate":
+                        continue
+                    if choose and reproject:
+                        selected.append(child)
+                    scan_tables(child,runs,writers)
                     print(">"+eid,child["dna"],sep="\n",file=fa)
-                    for handle,record in ((sfile,child),(pfile,entry)):
-                        if ids:
-                            handle.write(",\n")
-                        json.dump(record,handle,separators=(",",":"))
+                    if ids:
+                        sfile.write(",\n")
+                    json.dump(child,sfile,separators=(",",":"))
                     ids.add(eid)
-                    owners.update((gid,eid) for gid in child["gene_ids"])
                 for edge in edges:
-                    edge["left_event_id"] = owners[edge["left_gene_id"]]
-                    edge["right_event_id"] = owners[edge["right_gene_id"]]
+                    edge["left_event_id"] = ownership[edge["left_gene_id"]]["event_id"]
+                    edge["right_event_id"] = ownership[edge["right_gene_id"]]["event_id"]
                     if edge["keep"] != (edge["left_event_id"] == edge["right_event_id"]):
                         raise ValueError("Inconsistent partition")
                     writers["edges"](edge)
                     edge_count += 1
                     cut_count += int(not edge["keep"])
             sfile.write('],"species":'+json.dumps(scan["species"])+',"genome_sha256":'+json.dumps(refhash)+'}\n')
-        if len(owners) != sum(len(p["genes"]) for p in parents) or len(ids) != len(parents)+cut_count:
+        if (len(ownership) != prior_excluded+sum(len(p["genes"]) for p in parents)
+                or len(components) != len(parents)+cut_count):
             raise ValueError("Refinement did not conserve membership")
+        all_genes = sorted(ownership.values(),key=lambda r:(r["seqid"],r["start0"],r["end0"],r["gene_id"]))
+        excluded = [r for r in all_genes if r["scope"] != "candidate"]
+        if (len(excluded) != prior_excluded+len(components)-len(ids)
+                or any((r["event_id"] in ids) != (r["scope"] == "candidate") for r in all_genes)):
+            raise ValueError("Audit and exclusion scopes overlap or lose records")
+        table(st.out/"gene_ownership.tsv",all_genes,OWNER_FIELDS)
+        table(st.out/"excluded.tsv",excluded,OWNER_FIELDS)
         # projection_rows has verified every shard and their common query hash.
         first = project/st.params["project_shards"][0] if st.params.get("project_shards") else project
         query_sha = load(first/"project.json").get("query_sha256")
@@ -272,6 +357,38 @@ def refine(args,st):
                 raise ValueError("Host library provenance disagrees with projection")
             query_sha = recorded
         refined_sha = digest(st.out/"scan.json")
-        pfile.write('],"scan_sha256":'+json.dumps(refined_sha)+',"query_sha256":'+json.dumps(query_sha)+'}\n')
+        table(st.out/"reprojection_selection.tsv",[
+            dict(event_id=old["event_id"],scope=meta["scope"],eligible=choose,
+                 parent_event_id=old["parent_event_id"],old_status=old["status"],
+                 local_repeat_state=meta["local_repeat_state"],old_off_locus=old["off_locus"],
+                 old_aligned_hits=len(old["hits"])) for meta,old,choose in pending])
+        st.params.update(selection_sha256=digest(st.out/"reprojection_selection.tsv"),
+                         eligible_windows=sum(choose for _,_,choose in pending),
+                         reprojected_windows=len(selected),core_rechecks=0)
+        updates = rerun_windows(args,st,scan,query_sha,selected) if reproject else {}
+        changes = []
+        with (st.out/"project.json").open("x",encoding="utf8") as pfile:
+            pfile.write('{"scan_sha256":'+json.dumps(refined_sha)+',"query_sha256":'+json.dumps(query_sha)+',"events":[')
+            written = 0
+            for meta,old,choose in pending:
+                eid = old["event_id"]
+                entry = updates.get(eid,old)
+                if (eid in updates) != (reproject and choose):
+                    raise ValueError("Reprojection roster mismatch")
+                changes.append(comparison(meta["scope"],old,entry,choose,eid in updates))
+                writers["lineage"](dict(meta,projection_status=entry["status"],off_locus=entry["off_locus"],
+                                        retained_hits=len(entry["hits"]),projection_scope=entry["projection_scope"]))
+                if eid not in ids:
+                    continue
+                if written:
+                    pfile.write(",\n")
+                json.dump(entry,pfile,separators=(",",":"))
+                written += 1
+            if written != len(ids):
+                raise ValueError("Projection and final scan count differ")
+            pfile.write("]}\n")
+        table(st.out/"reprojection.tsv",changes)
     st.params.update(refined_scan_sha256=refined_sha,query_sha256=query_sha,
-                     refined_count=len(ids),gene_count=len(owners),edge_count=edge_count,cut_count=cut_count)
+                     refined_count=len(ids),component_count=len(components),gene_count=len(ownership)-len(excluded),
+                     total_genes=len(ownership),prior_excluded=prior_excluded,
+                     excluded_after_refinement=len(components)-len(ids),edge_count=edge_count,cut_count=cut_count)

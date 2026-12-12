@@ -25,6 +25,13 @@ def main(argv=None):
             sub.add_argument("--"+k,required=True)
         if name=="scan-loci":
             sub.add_argument("--seqid", help="Restrict scanning to this exact reference sequence")
+        if name=="refine":
+            sub.add_argument("--reproject",action="store_true",
+                             help="Reproject isolated child windows with off-locus competition")
+            sub.add_argument("--proteins")
+            sub.add_argument("--provenance")
+            sub.add_argument("--miniprot",default="miniprot")
+            sub.add_argument("--threads",type=int,default=12)
         if name=="project":
             sub.add_argument("--shard-count", type=int, default=1)
             sub.add_argument("--shard-index", type=int, default=0, help="Zero-based round-robin partition")

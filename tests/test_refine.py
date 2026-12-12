@@ -109,6 +109,8 @@ class RefinementTests(unittest.TestCase):
 
     def test_files_and_digest_linkage(self):
         p = parent()
+        # Keep the third member eligible despite the cut. Empty flanks are tested separately.
+        p["repeats"].append([47100,47200,"local","Unknown",False])
         pr = projected(p,hit(p,"a",{0:[[0,50]],1:[[50,100]]}))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

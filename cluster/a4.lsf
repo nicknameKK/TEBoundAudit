@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_a4_regression
+#BSUB -n 12
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+source "${LS_SUBCWD:?}/cluster/a4_env.sh"
+[[ "$LSB_DJOB_NUMPROC" == 12 ]]
+case "$key" in
+    regression)
+        python -m unittest discover -s tests -v > tests.log 2>&1 || { tail -70 tests.log; exit 1; }
+        tail -4 tests.log
+        bash cluster/a4_regress.sh
+        cat regression/summary.tsv
+        ;;
+    refine)
+        [[ -f regression/summary.tsv && "$(cat "$pilot/SEQID")" == Chr1 ]]
+        (cd "$prior" && sha256sum --quiet -c SHA256SUMS.txt)
+        cp -r "$prior/strand" strand
+        prep="$root/runs/p1.mdARXBWJ/prep"
+        mp="$HOME/BrassiTrace/tools/miniprot-0.18/miniprot"
+        printf '%s  %s\n' \
+          5d8c105525ceb94b26bf7b44844c60feb4482ef546f5aba6344bccc8a8e3dd8e "$prep/clean_host.faa" \
+          63a7b65a5af0040309b97d35f468e34be3791aeeba961db64d73bc4dc3b9767a "$mp" > INPUT_LOCK.sha256
+        sha256sum -c INPUT_LOCK.sha256
+        cli refine --scan "$pilot/scan" --project "$pilot/project" --out refined \
+          --reproject --proteins "$prep/clean_host.faa" --provenance "$prep/provenance.json" \
+          --miniprot "$mp" --threads 12
+        wc -l refined/{events,edges,models,reprojection,gene_ownership,excluded}.tsv
+        (cd refined && sha256sum --quiet -c SHA256SUMS.txt)
+        ;;
+    A|B)
+        set --
+        worker=1
+        if [[ "$key" == B ]]; then
+            (cd strand && sha256sum --quiet -c SHA256SUMS.txt)
+            [[ "$(wc -l < strand/libraries.tsv)" -eq 14 ]]
+            set -- --libraries strand/libraries.tsv
+            worker=10
+        fi
+        (cd "$pilot/domains" && sha256sum --quiet -c SHA256SUMS.txt)
+        mkdir -p "$key"
+        cli audit-evidence --scan refined --project refined --workers "$worker" \
+          --domains "$pilot/domains/viridiplantae.domtblout" --domains "$pilot/domains/tir.domtblout" \
+          "$@" --out "$key/evidence"
+        cli triage --evidence "$key/evidence" "$@" --out "$key/result"
+        wc -l "$key"/result/audit.tsv "$key"/evidence/sample_support.tsv
+        (cd "$key/result" && sha256sum --quiet -c SHA256SUMS.txt)
+        ;;
+    *) exit 2 ;;
+esac

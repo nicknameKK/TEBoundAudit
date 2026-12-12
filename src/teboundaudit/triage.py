@@ -222,6 +222,61 @@ def decide(obj, cfg, transcript_rows=None):
     return aggregate,drafts[0]
 
 
+def eligible_draft(obj,res,hit,cfg):
+    return bool(hit and res["label"] in cfg["fixes"]["labels"] and not res["protected"]
+                and not obj["competing"] and hit["complete"] and not hit["ptc"] and not hit["fs"]
+                and all(m in cfg["transcript"]["canonical"] for m in hit["motifs"])
+                and not intersect(hit["cds"],[g[:2] for g in obj["others"]]))
+
+
+def recovery_candidate(obj,cfg):
+    """Use the same structural vetoes and isoform consensus as the actual GFF writer."""
+    res,hit = decide(obj,cfg)
+    if res["label"] in (TRUNC,SPLIT) and eligible_draft(obj,res,hit,cfg):
+        return res["label"],hit
+    return None,None
+
+
+def annotate_review(obj,res,draft,handles,cfg):
+    """Report RNA support independently of whether a protected GFF can be emitted."""
+    res.update(split_subtype=None, draft_added_bp=None, draft_lost_bp=None,
+               draft_added_te_bp=None, draft_added_te_intervals0=None,
+               draft_te_in_intron_bp=None, draft_review=None, draft_rna_samples=None)
+    flags = list(res["evidence_flags"])
+    conflicts = {s for m in obj["models"] for s in m.get("third_conflict_samples",[])}
+    write = eligible_draft(obj,res,draft,cfg)
+    candidate = draft if write else obj.get("structural_draft")
+    samples, rows = {}, []
+    if candidate:
+        annotations,rows = review(obj,candidate,handles,cfg["transcript"])
+        if annotations["draft_review"]=="RNA_SUPPORTED_RECOVERY" and not obj["f"].get("recovery_candidate"):
+            annotations["draft_review"] = "HOLD_TE_OVERLAP"
+        res.update(annotations)
+        if write and res["split_subtype"]:
+            res["mechanism_tag"] = res["split_subtype"]
+        if res["draft_review"]=="HOLD_TE_OVERLAP":
+            flags.append("HOLD_TE_OVERLAP")
+        if res["draft_review"]=="RNA_SUPPORTED_RECOVERY":
+            samples = {r["sample"]:r["library_strand"] for r in rows if r["supported"]}
+        conflicts.update(r["sample"] for r in rows if r["third_conflict_count"])
+        if any("competing_original_splice" in r["limitations"] for r in rows):
+            flags.append("competing_original_splice")
+        if any(t["alt_reads"]>=cfg["transcript"]["min_unique_reads_per_junction"]
+               and not t["conflict"] and t["scope"]=="third" for r in rows for t in r["third_junctions"]):
+            flags.append("minor_third_splice")
+    if conflicts:
+        flags.append("third_splice_competition")
+    if res["label"]==TRUE:
+        for m in obj["models"]:
+            if m["transcript_state"]=="supported" and m.get("anchor") and m.get("suspects"):
+                samples.update(zip(m["support_samples"],m["support_modes"],strict=True))
+    if samples and set(samples.values())=={"unstranded"}:
+        flags.append("unstranded_only_support")
+    res.update(third_conflict_samples=sorted(conflicts),support_samples=sorted(samples),
+               support_modes=[samples[s] for s in sorted(samples)],evidence_flags=list(dict.fromkeys(flags)))
+    return write,rows
+
+
 def write_draft(f,hit,out,review_state="REVIEW_ONLY"):
     prefix = "review_"+f["event_id"]
     start,end = hit["cds"][0][0]+1,hit["cds"][-1][1]
@@ -263,21 +318,9 @@ def triage(args,st):
         for obj in data:
             f = obj["f"]
             res,draft = decide(obj,st.cfg,transcripts)
-            res.update(split_subtype=None, draft_added_bp=None, draft_lost_bp=None,
-                       draft_added_te_bp=None, draft_added_te_intervals0=None,
-                       draft_te_in_intron_bp=None, draft_review=None, draft_rna_samples=None)
-            fix = st.cfg["fixes"]
-            if (draft and res["label"] in fix["labels"] and not res["protected"] and not obj["competing"]
-                    and draft["complete"] and not draft["ptc"] and not draft["fs"]
-                    and all(m in st.cfg["transcript"]["canonical"] for m in draft["motifs"])
-                    and not intersect(draft["cds"],[g[:2] for g in obj["others"]])):
-                annotations, rows = review(obj,draft,handles,st.cfg["transcript"])
-                res.update(annotations)
-                draft_rows.extend(rows)
-                if res["split_subtype"]:
-                    res["mechanism_tag"] = res["split_subtype"]
-                if res["draft_review"] == "HOLD_TE_OVERLAP":
-                    res["evidence_flags"] = res["evidence_flags"] + ["HOLD_TE_OVERLAP"]
+            writable,rows = annotate_review(obj,res,draft,handles,st.cfg)
+            draft_rows.extend(rows)
+            if writable:
                 res["fix_id"] = write_draft(f,draft,out,res["draft_review"])
             row = dict(**f,**res,trace_id=f["event_id"],config_sha256=st.hash)
             trace.append(dict(event_id=f["event_id"],**res,bridge_ok=obj["bridge_ok"],distinct=obj["distinct"],
@@ -291,5 +334,5 @@ def triage(args,st):
     table(st.out/"decision_trace.tsv",trace)
     table(st.out/"transcript_decisions.tsv",transcripts)
     table(st.out/"draft_support.tsv",draft_rows)
-    table(st.out/"draft_review.tsv",[r for r in output if r.get("fix_id")],
-          ["event_id","gene_ids","label","fix_id","split_subtype"]+[k for k in fields if k.startswith("draft_")])
+    table(st.out/"draft_review.tsv",[r for r in output if r.get("draft_review")],
+          ["event_id","gene_ids","label","reason_code","fix_id","recovery_candidate","split_subtype","third_conflict_samples","evidence_flags"]+[k for k in fields if k.startswith("draft_")])

@@ -83,6 +83,57 @@ def _introns(exons):
     return [(a[1], b[0]) for a, b in zip(exons, exons[1:])]
 
 
+def splice_competition(counts, model_introns, draft_introns=(), draft_novel_introns=None,
+                       local_introns=None, min_reads=3, min_fraction=.10, suspect_intervals=(),
+                       skip_introns=()):
+    """Evaluate alternative junctions for one sample, using genomic half-open introns.
+
+    A shared left boundary is compared only to other left boundaries, including
+    on the minus strand. For an alternative sharing both ends with different
+    accepted junctions, retain both denominators. Either endpoint can establish
+    a conflict. A junction through a suspect segment can compete without sharing
+    an endpoint. A planned exon skip without a recovery draft is a separate
+    negative-evidence channel.
+    """
+    model = set(map(tuple, model_introns))
+    draft = set(map(tuple, draft_introns or ()))
+    novel = draft-model if draft_novel_introns is None else set(map(tuple, draft_novel_introns))
+    if not novel <= draft or novel & model:
+        raise ValueError("Draft additions must be projected and absent from the input models")
+    accepted = model | draft
+    local = accepted if draft else set(map(tuple, local_introns or ()))
+    ignore = accepted if draft else accepted | set(map(tuple, skip_introns))
+    totals = Counter()
+    for intron in accepted:
+        for endpoint in enumerate(intron):
+            totals[endpoint] += counts.get(intron, 0)
+    local_edges = {endpoint for intron in local for endpoint in enumerate(intron)}
+    details = []
+    for j, reads in sorted(counts.items()):
+        if not reads or j in ignore:
+            continue
+        shared = [edge for edge in enumerate(j) if edge in totals]
+        overlap = any(j[0] < b and j[1] > a for a, b in suspect_intervals)
+        if not shared and not overlap:
+            continue
+        nearby = [edge for edge in shared if edge in local_edges]
+        scope = ("third" if draft else "te_local") if nearby or overlap else "remote"
+        endpoints = []
+        for side, coordinate in shared:
+            canonical = totals[side, coordinate]
+            endpoints.append(dict(side="left" if side == 0 else "right", coordinate0=coordinate,
+                                  canonical_reads=canonical, alt_ratio=reads/(reads+canonical),
+                                  local=(side, coordinate) in local_edges))
+        relevant = [r for r in endpoints if r["local"]] or endpoints
+        canonical = min((r["canonical_reads"] for r in relevant), default=0)
+        ratio = reads/(reads+canonical)
+        conflict = scope != "remote" and reads >= min_reads and (not canonical or ratio >= min_fraction)
+        details.append(dict(start0=j[0], end0=j[1], alt_reads=reads, canonical_reads=canonical,
+                            alt_ratio=ratio, endpoint_counts=endpoints, overlaps_suspect=overlap,
+                            scope=scope, conflict=conflict))
+    return details
+
+
 def _covers(chain, cds):
     return (bool(cds) and set(_introns(cds)) <= set(_introns(chain))
             and all(any(x <= a and b <= y for x, y in chain) for a, b in cds))
@@ -217,11 +268,12 @@ def _intersections(left, right, intervals, ends):
 class _Sample:
     def __init__(self):
         self.sj = defaultdict(Counter)
-        self.sj_by_endpoint = defaultdict(set)
+        self.sj_by_bin = defaultdict(set)
         self.weak = defaultdict(Counter)
         self.full = defaultdict(dict)
         self.bams = []
         self.handles = {}
+        self.cached_span = self.cached_fragments = None
         self.types = set()
 
     def load(self, kind, path, minimum):
@@ -241,8 +293,10 @@ class _Sample:
                     # Do not add counts from duplicate exports or library subsets.
                     target[a-1, b] = max(target[a-1, b], unique)
                     if valid:
-                        for edge in (a-1, b):
-                            self.sj_by_endpoint[f[0], strand, edge].add((a-1, b))
+                        # Include junctions crossing a suspect interval even
+                        # when neither splice site matches the annotation.
+                        for tile in range((a-1)//4096, (b-1)//4096+1):
+                            self.sj_by_bin[f[0], strand, tile].add((a-1, b))
         elif kind == "full":
             for seq, strand, ident, chain in _molecules(path):
                 if not ident or ident == "." or strand not in ("+", "-"):
@@ -259,11 +313,11 @@ class _Sample:
         for handle in self.handles.values():
             handle.close()
         self.handles.clear()
+        self.cached_span = self.cached_fragments = None
 
-    def read_counts(self, key, cds, host_cds, boundaries, cfg, mode):
-        """Deduplicate each fragment per junction/edge and union aligned host bases."""
+    def _fragments(self, key, span, cfg, mode):
+        """Retain one record per fragment for both splice and coverage statistics."""
         import pysam
-        junctions, crosses, reaches = (defaultdict(set) for _ in range(3))
         anchor = cfg["min_anchor_bp"]
         fragments = defaultdict(list)
         excluded, invalid = set(), set()
@@ -275,7 +329,7 @@ class _Sample:
             if h.get_tid(key[0]) < 0:
                 continue
             available = True
-            for r in h.fetch(key[0], cds[0][0], cds[-1][1]):
+            for r in h.fetch(key[0], *span):
                 if (r.flag & 0xF04 or r.mapping_quality < cfg["min_bam_mapq"] or
                         (r.has_tag("NH") and r.get_tag("NH") != 1)):
                     continue
@@ -292,37 +346,57 @@ class _Sample:
 
         # If one mate has a contradictory XS, the untagged mate cannot
         # independently contribute to the opposite transcript in this window.
+        junctions, paths = Counter(), []
+        for name, reads in fragments.items():
+            if name in excluded or name in invalid:
+                continue
+            blocks, splice = [], set()
+            for start, cigar in reads:
+                aligned, links = _aligned(start, cigar, anchor)
+                blocks.extend(aligned)
+                splice.update(links)
+            junctions.update(splice)
+            paths.append(blocks)
+        return available, len(invalid), junctions, paths
+
+    def read_counts(self, key, cds, host_cds, boundaries, cfg, mode, span, cache=False):
+        """Reuse an expanded split-draft window across its member transcripts."""
+        signature = key, span, mode, cfg["min_bam_mapq"], cfg["min_anchor_bp"]
+        if cache and signature == self.cached_span:
+            data = self.cached_fragments
+        else:
+            self.cached_span = self.cached_fragments = None
+            data = self._fragments(key, span, cfg, mode)
+            if cache:
+                self.cached_span, self.cached_fragments = signature, data
+        available, invalid_count, junctions, paths = data
+        crosses, reaches = defaultdict(set), defaultdict(set)
+        anchor = cfg["min_anchor_bp"]
         cds_ends = [b for a, b in cds]
         host_ends = [b for a, b in host_cds]
         covered = set()
         overlapping = host_fragments = 0
-        for name, reads in fragments.items():
-            if name in excluded or name in invalid:
-                continue
+        for name, blocks in enumerate(paths):
             on_cds = on_host = False
-            for start, cigar in reads:
-                blocks, links = _aligned(start, cigar, anchor)
-                for j in links:
-                    junctions[j].add(name)
-                for a, b in blocks:
-                    if not on_cds and next(_intersections(a, b, cds, cds_ends), None):
-                        on_cds = True
-                    for overlap in _intersections(a, b, host_cds, host_ends):
-                        covered.add(overlap)
-                        on_host = True
-                    for edge, side in boundaries:
-                        if a <= edge-anchor and b >= edge+anchor:
-                            crosses[edge].add(name)
-                        if ((side == "right" and a <= edge-anchor and b >= edge) or
-                                (side == "left" and a <= edge and b >= edge+anchor)):
-                            reaches[edge].add(name)
+            for a, b in blocks:
+                if not on_cds and next(_intersections(a, b, cds, cds_ends), None):
+                    on_cds = True
+                for overlap in _intersections(a, b, host_cds, host_ends):
+                    covered.add(overlap)
+                    on_host = True
+                for edge, side in boundaries:
+                    if a <= edge-anchor and b >= edge+anchor:
+                        crosses[edge].add(name)
+                    if ((side == "right" and a <= edge-anchor and b >= edge) or
+                            (side == "left" and a <= edge and b >= edge+anchor)):
+                        reaches[edge].add(name)
             overlapping += on_cds
             host_fragments += on_host
-        counts = [Counter({k: len(v) for k, v in d.items()}) for d in (junctions, crosses, reaches)]
-        stats = dict(bam_contig_present=available, invalid_strand_fragments=len(invalid),
+        counts = [Counter({k: len(v) for k, v in d.items()}) for d in (crosses, reaches)]
+        stats = dict(bam_contig_present=available, invalid_strand_fragments=invalid_count,
                      overlapping_fragments=overlapping, host_fragments=host_fragments,
                      host_covered_bp=sum(b-a for a, b in _union(covered)))
-        return (*counts, stats)
+        return (junctions.copy(), *counts, stats)
 
 
 class Support:
@@ -406,7 +480,8 @@ class Support:
                     domain_aa=aa, domain_rows=rows)
 
     def evaluate(self, seqid, strand, tid, cds, suspects, protein_len, attributes="",
-                 canonical_junctions=None):
+                 canonical_junctions=None, draft_introns=None, draft_novel_introns=None,
+                 model_introns=None, draft_te_intervals=(), draft_span=None):
         """Assess each sample separately. Optional canonical introns are genomic, half-open."""
         cfg = self.cfg
         cds = sorted(map(tuple, cds))
@@ -448,8 +523,22 @@ class Support:
             te_exons.discard(0 if side == "left" else n-1)
         required = [j for i, j in enumerate(introns) if i in te_exons or i+1 in te_exons]
         host = [j for j in introns if j not in required]
+        adjacent = [introns[-1 if side == "right" else 0] for _, side in extension if introns]
         span = cds[0][0], cds[-1][1]
-        model = set(introns)
+        model = set(introns) | set(map(tuple, model_introns or ()))
+        draft = set(map(tuple, draft_introns or ()))
+        novel = sorted(draft-model if draft_novel_introns is None else set(map(tuple, draft_novel_introns)))
+        if not set(novel) <= draft or set(novel) & model:
+            raise ValueError(f"Inconsistent novel draft junctions for {tid}")
+        windows = [span, *draft, *model]
+        if draft_span is not None:
+            windows.append(tuple(draft_span))
+        query_span = min(a for a, b in windows), max(b for a, b in windows)
+        threshold = cfg["min_unique_reads_per_junction"]
+        competition = dict(model_introns=model, draft_introns=draft, draft_novel_introns=novel,
+                           local_introns=required+adjacent, skip_introns=skip,
+                           suspect_intervals=_union(draft_te_intervals) if draft else parts,
+                           min_fraction=cfg.get("min_alt_junction_ratio", .10))
         key = (seqid, strand)
         rows, sample_rows = [], []
         fields = ("host_junction_reads", "te_junction_reads", "skip_junction_reads",
@@ -463,34 +552,39 @@ class Support:
             stats = dict(bam_contig_present=None, invalid_strand_fragments=None,
                          overlapping_fragments=None, host_fragments=None, host_covered_bp=None)
             if s.bams:
-                unique, cross, reach, raw = s.read_counts(key, cds, host_cds, boundaries, cfg, mode)
+                unique, cross, reach, raw = s.read_counts(key, cds, host_cds, boundaries, cfg, mode,
+                                                          query_span, cache=bool(draft))
                 if raw["bam_contig_present"]:
                     stats = raw
                 else:
                     stats["bam_contig_present"] = False
                     has_rna = False
-            # Restrict STAR work to this chain even on chromosomes with millions of junctions.
+            # Retrieve exact draft links, shared splice sites, and unshared
+            # alternatives spanning a suspect in a single regional query.
             counts = unique
             source = s.sj.get(key, {})
-            for edge in {x for j in introns for x in j}:
-                for j in s.sj_by_endpoint.get((*key, edge), ()):
-                    counts[j] = max(counts[j], source[j])
+            if source:
+                for tile in range(query_span[0]//4096, (query_span[1]-1)//4096+1):
+                    for j in s.sj_by_bin.get((*key, tile), ()):
+                        if j[0] < query_span[1] and j[1] > query_span[0]:
+                            counts[j] = max(counts[j], source[j])
             weak = Counter()
             for j in introns + skip:
                 weak[j] = s.weak.get(key, {}).get(j, 0)
-                if canonical_junctions is not None and j not in canonical_junctions:
+                if canonical_junctions is not None and j not in canonical_junctions and j not in draft:
                     # Competing alternative junctions are outside the candidate
                     # motif set and must remain available for the conflict veto.
                     weak[j] = max(weak[j], counts.pop(j, 0))
             full = s.full.get(key, {})
             matched, negative, partial = [], [], []
             full_sj = Counter()
-            full_alternative = Counter()
             for ident, chain in sorted(full.items()):
-                if chain[-1][1] <= span[0] or chain[0][0] >= span[1]:
+                if chain[-1][1] <= query_span[0] or chain[0][0] >= query_span[1]:
                     continue
                 links = set(_introns(chain))
                 full_sj.update(links)
+                if chain[-1][1] <= span[0] or chain[0][0] >= span[1]:
+                    continue
                 if _covers(chain, cds):
                     matched.append(ident)
                     continue
@@ -502,12 +596,17 @@ class Support:
                 elif (set(required) & links or
                       any(a < edge < b for edge, _ in boundaries for a, b in chain)):
                     partial.append(ident)
-                full_alternative.update(links - model - set(skip))
-            alternatives = [j for j in sorted(counts.keys() | full_alternative.keys())
-                            if j not in model and j not in skip and
-                            any(j[0] == a or j[1] == b for a, b in introns)]
-            clash = any(counts[j] >= cfg["min_unique_reads_per_junction"] or
-                        full_alternative[j] >= cfg["min_full_length_molecules"] for j in alternatives)
+            # The independent-molecule and RNA fragment thresholds must not
+            # borrow counts from one another or from a different library.
+            rna_alt = {(d["start0"], d["end0"]): d for d in
+                       splice_competition(counts, min_reads=threshold, **competition)}
+            fl_alt = {(d["start0"], d["end0"]): d for d in
+                      splice_competition(full_sj, min_reads=cfg["min_full_length_molecules"],
+                                         **competition)} if full_sj else {}
+            alternatives = sorted(rna_alt.keys() | fl_alt.keys())
+            clashes = {j for j in alternatives if rna_alt.get(j, {}).get("conflict")
+                       or fl_alt.get(j, {}).get("conflict")}
+            remote = {j for j in alternatives if (rna_alt.get(j) or fl_alt[j])["scope"] == "remote"}
             has_full = "full" in s.types
             fcount = len(matched)
             if has_full:
@@ -521,8 +620,6 @@ class Support:
             # Junctions flanking an exon do not establish transcription through
             # one or more TE fragments inside it. Require direct spanning reads
             # at each within-exon edge, or a molecule covering the whole chain.
-            threshold = cfg["min_unique_reads_per_junction"]
-            adjacent = [introns[-1 if side == "right" else 0] for _, side in extension if introns]
             splice_positive = bool(required or adjacent) and all(
                 counts[j] >= threshold for j in required + adjacent)
             rna_positive = splice_positive and (fcount > 0 or all(
@@ -537,7 +634,7 @@ class Support:
                        and all(counts[j] >= host_min for j in skip)
                        and all(reach[x] >= host_min for x, _ in extension))
             full_negative = len(negative) >= cfg["min_host_full_length_negative"]
-            if clash:
+            if clashes:
                 state = "conflict"
             elif touched and sufficient:
                 state = "supported"
@@ -553,8 +650,19 @@ class Support:
                 state = "unobservable"
             states.add(state)
             sampled = stats["bam_contig_present"]
+            support_mode = None
+            if state == "supported":
+                support_mode = "full_length" if fcount else mode if sampled else "sj"
             sample_rows.append(dict(
                 sample=sample, transcript_id=tid, seqid=seqid, strand=strand, state=state,
+                support_mode=support_mode, draft_novel_introns0=novel,
+                draft_support_reads=[counts[j] for j in novel] if has_rna else None,
+                third_conflict_count=len(clashes) if draft else 0,
+                local_conflict_count=0 if draft else len(clashes),
+                remote_alternative_count=len(remote),
+                minor_alternative_count=len(alternatives)-len(remote)-len(clashes),
+                max_alt_ratio=max((d["alt_ratio"] for d in rna_alt.values()
+                                   if d["scope"] != "remote"), default=None),
                 library_strand=mode if s.bams else None, **stats, host_bp=host_bp,
                 host_coverage_fraction=stats["host_covered_bp"]/host_bp if sampled and host_bp else None,
                 host_active=host_active, host_anchor=host_anchor,
@@ -572,9 +680,12 @@ class Support:
                 full_negative_molecules=len(negative) if has_full else None))
             common = dict(transcript_id=tid, sample=sample, seqid=seqid, strand=strand,
                           state=state, full_support_ids=matched, full_negative_ids=negative,
-                          partial_support_ids=partial)
+                          partial_support_ids=partial, scope=None, alt_reads=None,
+                          canonical_reads=None, alt_ratio=None, endpoint_counts=None,
+                          full_alt_ratio=None, full_endpoint_counts=None,
+                          overlaps_suspect=None, conflict=False)
             for kind, js in (("host", host), ("te", required), ("skip", skip),
-                             ("alternative", alternatives)):
+                             ("draft_support", novel)):
                 for a, b in js:
                     j = a, b
                     rows.append(dict(**common, kind=kind, start0=a, end0=b,
@@ -582,6 +693,17 @@ class Support:
                                      filtered_reads=weak[j] if has_rna else None,
                                      full_count=full_sj[j] if has_full else None,
                                      host_edge_reads=None))
+            for j in alternatives:
+                alt, fl = rna_alt.get(j, {}), fl_alt.get(j, {})
+                row = dict(**common, kind="remote_alternative" if j in remote else "alternative",
+                           start0=j[0], end0=j[1], unique_reads=counts[j] if has_rna else None,
+                           filtered_reads=None, full_count=full_sj[j] if has_full else None,
+                           host_edge_reads=None)
+                row.update(alt)
+                row.update(scope=(alt or fl)["scope"], overlaps_suspect=(alt or fl)["overlaps_suspect"],
+                           full_alt_ratio=fl.get("alt_ratio"), full_endpoint_counts=fl.get("endpoint_counts"),
+                           conflict=j in clashes)
+                rows.append(row)
             for x, side in boundaries:
                 kind = "terminal_boundary" if (x, side) in extension else "internal_boundary"
                 rows.append(dict(**common, kind=kind, start0=x, end0=x,
@@ -595,9 +717,19 @@ class Support:
         order = ("conflict", "supported", "weak_positive", "observable_zero",
                  "unobservable", "low_expression")
         state = next((v for v in order if v in states), "not_provided")
+        supported = [r for r in sample_rows if r["state"] == "supported"]
+        modes = [r["support_mode"] for r in supported]
         result.update(transcript_state=state, conflict=state == "conflict",
                       disallow_purge=state in {"weak_positive", "supported", "conflict"},
+                      support_samples=[r["sample"] for r in supported], support_modes=modes,
+                      unstranded_only_support=set(modes) == {"unstranded"},
+                      draft_novel_introns0=novel,
+                      draft_support_reads=[r["draft_support_reads"] for r in sample_rows],
+                      third_conflict_samples=[r["sample"] for r in sample_rows if r["third_conflict_count"]],
                       junction_rows=rows, sample_rows=sample_rows)
+        for k in ("third_conflict_count", "local_conflict_count", "remote_alternative_count",
+                  "minor_alternative_count"):
+            result[k] = sum(r[k] for r in sample_rows)
         result.update(self._domain_summary(tid, protein_len, attributes))
         # Map protein residues to concatenated CDS offsets in biological orientation.
         # Domain coincidence requires at least one whole aligned codon in the TE.

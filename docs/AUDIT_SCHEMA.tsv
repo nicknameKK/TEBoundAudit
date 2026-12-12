@@ -73,3 +73,11 @@ draft_added_te_intervals0	array	新增 TE 编码区零基半开区间
 draft_te_in_intron_bp	int	成员间隔 TE 在草案内含子中的碱基数
 draft_review	string	HOLD_TE_OVERLAP、RNA_SUPPORTED_REVIEW 或 REVIEW_ONLY
 draft_rna_samples	array	逐样本通过全部新增边界与覆盖实证的样本 ID
+draft_novel_introns0	array	合格候选新增接头，零基半开，按基因组坐标从小到大
+draft_support_reads	array	按样本及新增接头顺序记录片段数，每事件只计一次
+rna_sample_order	array	证据文件中样本顺序，适用于草案接头片段数组
+support_samples	array	达到外显子化或草案恢复实证要求的样本
+support_modes	array	与 support_samples 对应的独立支持来源
+third_conflict_samples	array	至少一个第三方接头达到绝对及相对门槛的样本
+remote_alternative_count	int	远离疑段的辅助接头观测次数，按转录本及样本累计
+recovery_candidate	string	不使用转录证据时通过结构与安全门控的恢复或裂分候选标签

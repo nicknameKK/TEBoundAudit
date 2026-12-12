@@ -206,6 +206,24 @@ def core_check(e, core_hits, audit, H):
     return "host_overlap" if aligned else "competitor" if neighbor else "clear"
 
 
+def search_event(e,raw,cmd,lib,ids,c,H,log,recheck_empty):
+    """One full-library window search, with an optional absence veto on its core."""
+    hits, audit = run_window(e,raw,cmd,lib,ids,c,log)
+    aligned, neighbor = relevant(e,hits,H)
+    core = []
+    audit.update(core_result="not_run",core_queries=None,core_hits=None,core_status=None)
+    if (recheck_empty and audit["status"] == "complete" and not aligned
+            and neighbor and len(e["genes"]) == 1):
+        sub = dict(e,offset=e["start0"],dna=seqpart(e,e["start0"],e["end0"]))
+        core, ca = run_window(sub,raw,cmd,lib,ids,c,log,core=True)
+        result = core_check(e,core,ca,H)
+        audit.update(core_result=result,core_queries=ca["queries_seen"],
+                     core_hits=len(core),core_status=ca["status"],core_capped=ca["capped"])
+        neighbor = result != "clear"
+    audit.update(event_id=e["event_id"],off_locus=neighbor,aligned_hits=len(aligned))
+    return hits,core,aligned,audit
+
+
 def write_hits(hits, writers):
     for h in hits:
         writers[0].writerow([encoded(v) for v in h.values()])
@@ -256,24 +274,12 @@ def project(args, st):
         dest.write('{"scan_sha256":"'+scan_sha+'","query_sha256":"'+prov["clean_sha256"]+'","events":[')
         for i,e in enumerate(events):
             k = e["event_id"]
-            hits, audit = run_window(e,raw,cmd,lib,ids,c,log)
-            aligned, neighbor = relevant(e,hits,H)
-            core = []
-            audit.update(core_result="not_run",core_queries=None,core_hits=None,core_status=None)
-            if (args.recheck_empty and audit["status"] == "complete" and not aligned
-                    and neighbor and len(e["genes"])==1):
-                sub = dict(e,offset=e["start0"],dna=seqpart(e,e["start0"],e["end0"]))
-                core, ca = run_window(sub,raw,cmd,lib,ids,c,log,core=True)
-                result = core_check(e,core,ca,H)
-                audit.update(core_result=result,core_queries=ca["queries_seen"],
-                             core_hits=len(core),core_status=ca["status"])
-                neighbor = result != "clear"
+            hits,core,aligned,audit = search_event(e,raw,cmd,lib,ids,c,H,log,args.recheck_empty)
             for batch in (hits,core):
                 if batch and not header:
                     writers[0].writerow(batch[0].keys())
                     header = True
                 write_hits(batch,writers)
-            audit.update(event_id=k,off_locus=neighbor,aligned_hits=len(aligned))
             windows.append(audit)
             if i:
                 dest.write(",\n")

@@ -109,6 +109,7 @@ class Stage:
         if prior["config_sha256"] != self.hash:
             # Only unchanged raw scan/projection evidence may cross the a2/a3 boundary.
             cfg = {**self.cfg, "transcript":dict(self.cfg["transcript"])}
+            cfg["transcript"].pop("min_alt_junction_ratio",None)
             cfg["transcript"].pop("library_strand",None)
             if (name not in ("scan.json","project.json") or
                     prior["config_sha256"] != "a7111f238b41f271c8b3e1efeebf787d0958d6fee1df380a256b0d7af7999993"
