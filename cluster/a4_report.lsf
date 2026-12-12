@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_a4_report
+#BSUB -n 2
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+source "${LS_SUBCWD:?}/cluster/a4_env.sh"
+[[ "$LSB_DJOB_NUMPROC" == 2 && "$key" == report ]]
+name=$(basename "$PWD")
+[[ ! -e SHA256SUMS.txt && ! -e "../$name.tar.gz" ]]
+for d in regression refined strand A/evidence A/result B/evidence B/result; do
+    (cd "$d" && sha256sum --quiet -c SHA256SUMS.txt)
+done
+sha256sum -c INPUT_LOCK.sha256
+python -u post/a4_resources.py
+python -u post/a4_compare.py --prior "$prior" --out report
+(cd report && sha256sum --quiet -c SHA256SUMS.txt)
+python -u post/a4_validate.py --prior "$prior"
+echo "Archive $(date -Is)"
+find . -type f ! -path ./SHA256SUMS.txt ! -path "./$LSB_JOBID.out" ! -path "./$LSB_JOBID.err" \
+    ! -path "./$log.log" ! -path "./$log.exit" -print0 |
+    LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+sha256sum --quiet -c SHA256SUMS.txt
+(cd .. && tar --exclude="$name/$LSB_JOBID.out" --exclude="$name/$LSB_JOBID.err" \
+    --exclude="$name/$log.log" --exclude="$name/$log.exit" -cf - "$name" | gzip -1 > "$name.tar.gz"
+ sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+ ls -lh "$name.tar.gz")
+wc -l SHA256SUMS.txt
