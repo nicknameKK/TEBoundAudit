@@ -9,6 +9,10 @@ test -z "$(git status --porcelain)"
 run=$(mktemp -d "$root/runs/p1.XXXXXXXX")
 git archive HEAD | tar -x -C "$run"
 git rev-parse HEAD > "$run/REVISION"
+if [[ $# -eq 1 ]]; then
+    [[ "$1" =~ ^p1\.[A-Za-z0-9]+$ && "$(cat "$root/runs/$1/EXIT_CODE")" == 0 ]]
+    printf '%s\n' "$1" > "$run/FIRST_RUN"
+fi
 cd "$run"
 printf 'run_dir=%s\n' "$run"
 bsub < cluster/phase1.lsf

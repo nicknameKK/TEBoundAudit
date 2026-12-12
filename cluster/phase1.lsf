@@ -19,6 +19,11 @@ finish() {
     find . -type f ! -path ./SHA256SUMS.txt ! -path "./$LSB_JOBID.out" ! -path "./$LSB_JOBID.err" -print0 |
         LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS.txt || rc=80
     sha256sum --quiet -c SHA256SUMS.txt || rc=81
+    if [[ "$rc" == 0 ]]; then
+        name=$(basename "$PWD")
+        (cd .. && tar --exclude="$name/$LSB_JOBID.out" --exclude="$name/$LSB_JOBID.err" -czf "$name.tar.gz" "$name" &&
+            sha256sum "$name.tar.gz" > "$name.tar.gz.sha256") || rc=82
+    fi
     printf 'job=%s host=%s rc=%s dir=%s\n' "$LSB_JOBID" "$(hostname)" "$rc" "$PWD" >&3
     exit "$rc"
 }
@@ -61,7 +66,25 @@ echo "Homology-only sensitivity $(date -Is)"
 cli audit-evidence --scan scan --project project --out homology_evidence
 cli triage --evidence homology_evidence --out homology
 cli score --truth sim/truth.tsv --predictions homology/audit.tsv --out score_homology
-for d in prep sim scan project evidence result score baselines score_overlap score_naive homology_evidence homology score_homology; do
+echo "Independent validation $(date -Is)"
+python benchmarks/tier1/verify.py
+if [[ -f FIRST_RUN ]]; then
+    prior=$(cat FIRST_RUN)
+    [[ "$prior" =~ ^p1\.[A-Za-z0-9]+$ ]]
+    printf 'path\tfirst_run_sha256\tthis_run_sha256\tmatch\n' > REPRODUCIBILITY.tsv
+    for f in prep/clean_host.faa prep/kept_proteins.tsv prep/excluded_proteins.tsv prep/templates.json \
+      sim/truth.tsv sim/events.fa sim/genes.gff3 sim/repeats.gff3 sim/full.bed12 sim/domains.tsv sim/sj.tab \
+      project/hits.tsv result/audit.tsv result/audit.json result/proposed_fixes.gff3 \
+      score/events.tsv score/metrics.tsv score/confusion_matrix.tsv score_naive/metrics.tsv score_overlap/metrics.tsv \
+      score_homology/metrics.tsv; do
+        a=$(sha256sum "$root/runs/$prior/$f" | cut -d' ' -f1)
+        b=$(sha256sum "$f" | cut -d' ' -f1)
+        match=no
+        if [[ "$a" == "$b" ]]; then match=yes; fi
+        printf '%s\t%s\t%s\t%s\n' "$f" "$a" "$b" "$match" >> REPRODUCIBILITY.tsv
+    done
+fi
+for d in validation prep sim scan project evidence result score baselines score_overlap score_naive homology_evidence homology score_homology; do
     (cd "$d" && sha256sum -c --quiet SHA256SUMS.txt)
 done
 printf 'finished %s\n' "$(date -Is)"

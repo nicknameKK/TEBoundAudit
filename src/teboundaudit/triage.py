@@ -31,7 +31,8 @@ def decide(obj, cfg):
     f, ms = obj["f"],obj["models"]
     c, s, h, r = (cfg[k] for k in ("overlap","split","homology","recovery"))
     flags = []
-    dom = any(m["strong"] and (m["frac"] >= c["pure_cds_fraction"] or m["domain_aa"]>0) for m in ms)
+    whole_dom = any(m["strong"] and m["frac"] >= c["pure_cds_fraction"] for m in ms)
+    dom = whole_dom or any(m["strong"] and m["domain_aa"]>0 for m in ms)
     supported = [m["transcript_state"] == "supported" and bool(m["suspects"]) and m["anchor"]
                  and m["orf"]["complete"] and m["canonical"] for m in ms]
     weak = any(m["transcript_state"] == "weak_positive" for m in ms)
@@ -55,7 +56,7 @@ def decide(obj, cfg):
         return emit(ABSTAIN,reason)
     if "assembly_gap" in flags:
         return abstain("assembly_n_gap_in_locus")
-    if dom:
+    if whole_dom:
         return abstain("te_domestication_conflict")
     if any(m["conflict"] for m in ms):
         return abstain("homology_transcript_conflict")
@@ -63,6 +64,8 @@ def decide(obj, cfg):
         if not all(supported) or len(f["gene_ids"])>1:
             return abstain("isoform_conflict")
         return emit(TRUE,tag="supported_coding_exon")
+    if dom:
+        return abstain("te_domestication_conflict")
     if weak:
         return abstain("weak_positive")
     if veto:
@@ -81,7 +84,7 @@ def decide(obj, cfg):
                 and tm["max_shorter_overlap"]>=s["min_tandem_overlap"]
                 and min(tm["member_query_coverage"])>=h["strong_query_fraction"]):
             return emit(CLEAN,tag="tandem_intact")
-        if (obj["competing"] or obj["distinct"] or not obj["bridge_ok"]
+        if (obj["competing"] or obj["distinct"] or obj.get("rival_pair") or not obj["bridge_ok"]
                 or any(m["suspects"] or m["domain_aa"] for m in ms)):
             return abstain("ambiguous_paralog_or_tandem_split")
         bridge = obj["bridge"]
@@ -100,11 +103,13 @@ def decide(obj, cfg):
     hit = m["best"]
     has_domain = domain_pass(m,c)
     pure = m["frac"]>=c["pure_cds_fraction"] and has_domain and not obj["any_host"]
-    if pure:
+    if pure and not m["anchor"]:
         return emit(PURE,tag="te_coding_model")
     if (m["suspects"] and m["orf"]["complete"] and m["canonical"]
             and m["transcript_state"]!="observable_zero" and (not hit or m["suspect_cov"]<=c["max_host_coverage_of_suspect"])):
         return abstain("te_exon_lacks_transcript_evidence")
+    if pure:
+        return emit(PURE,tag="te_coding_model")
     good = bool(hit and length(hit["query"])/hit["L"]>=h["strong_query_fraction"] and m["projected_ok"])
     hard = not m["canonical"] or (has_domain and m.get("domain_in_suspect",False))
     swallowed = (m["candidate"] and m["boundary_match"] and good
@@ -115,7 +120,7 @@ def decide(obj, cfg):
                 and m["te_dist"] is not None and m["te_dist"]<=r["max_te_distance_bp"]
                 and not m["domain_aa"] and not m["borrowed"] and not m["suspects"]
                 and m["cov"]>=h["min_projected_cds_concordance"]
-                and not intersect(m["restore"],obj.get("te",[])))
+                and not intersect(m["restore"],m["suspects"]))
     if recovery and swallowed:
         return abstain("multiple_artifact_hypotheses")
     if swallowed:
@@ -166,7 +171,7 @@ def triage(args,st):
                 res["fix_id"] = write_draft(f,draft,out)
             row = dict(**f,**res,trace_id=f["event_id"],config_sha256=st.hash)
             trace.append(dict(event_id=f["event_id"],**res,bridge_ok=obj["bridge_ok"],distinct=obj["distinct"],
-                              models=[{k:v for k,v in m.items() if k not in ("best","cds")} for m in obj["models"]]))
+                              rival_pair=obj["rival_pair"],models=[{k:v for k,v in m.items() if k not in ("best","cds")} for m in obj["models"]]))
             output.append({k:row[k] for k in fields})
     path.chmod(int(st.cfg["fixes"]["file_mode"],8))
     table(st.out/"audit.tsv",output,fields)

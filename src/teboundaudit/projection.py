@@ -1,5 +1,6 @@
 """One miniprot invocation per isolated window. Rebuild amino-acid sets from cg."""
 from collections import Counter
+import hashlib
 import gzip
 import os
 from pathlib import Path
@@ -48,12 +49,14 @@ def codons(cigar, q, x, strand):
 
 def parse(lines, e):
     hits, seen, paf, h = [], Counter(), None, None
+    mapped = 0
     for line in lines:
         if line.startswith("##PAF\t"):
             p = line.rstrip().split("\t")[1:]
             seen[p[0]] += 1
             h = None
             paf = p if p[4] != "*" else None
+            mapped += int(paf is not None)
             continue
         if line.startswith("#") or not line.strip():
             continue
@@ -74,7 +77,16 @@ def parse(lines, e):
                 raise ValueError("Orphan projected CDS")
             h["cds"].append([int(cols[3])-1+e["offset"],int(cols[4])+e["offset"]])
             h["targets"].append(at.get("Target","."))
+    if mapped != len(hits):
+        raise ValueError("PAF and mRNA counts differ")
     for h in hits:
+        if not h["cds"]:
+            raise ValueError("Missing projected CDS")
+        ops = [(int(n),k) for n,k in re.findall(r"(\d+)([MIDFGNUV])",h["cigar"])]
+        dq = sum(n if k in "MI" else int(k in "GUV") for n,k in ops)
+        dt = sum(n*3 if k in "MD" else (0 if k=="I" else n) for n,k in ops)
+        if dq!=h["qe"]-h["qs"] or dt!=h["b"]-h["a"]:
+            raise ValueError("PAF endpoints disagree with CIGAR")
         h["cds"].sort()
         status = orf(e, h["cds"])
         h.update(complete=status["complete"],motifs=status["motifs"])
@@ -97,13 +109,33 @@ def parse(lines, e):
 
 def validate_library(path, provenance, scan):
     prov = load(provenance)
-    if not prov.get("te_screened") or not prov.get("source_sha256") or prov.get("clean_sha256") != digest(path):
+    if (prov.get("te_screened") is not True or not re.fullmatch("[0-9a-f]{64}",prov.get("source_sha256",""))
+            or prov.get("clean_sha256") != digest(path) or not prov.get("release") or not prov.get("method")
+            or not prov.get("assembly") or prov.get("source_sha256")==scan.get("genome_sha256")):
         raise ValueError("Missing non-TE screen or incorrect library checksum")
     def species(x):
         return " ".join(x.replace("_"," ").lower().split()[:2])
     if not prov.get("species") or not scan["species"] or species(prov["species"]) == species(scan["species"]):
         raise ValueError("Cross-species protein source required")
-    ids = [k for k,s in fasta(path) if s]
+    folder = Path(provenance).parent
+    tables = prov.get("tables",{})
+    for filename in ("kept_proteins.tsv","excluded_proteins.tsv"):
+        if tables.get(filename) != digest(folder/filename):
+            raise ValueError("Invalid host filter table checksum")
+    kept = list(readtsv(folder/"kept_proteins.tsv"))
+    excluded = list(readtsv(folder/"excluded_proteins.tsv"))
+    retained = {r["protein_id"]:r["sequence_sha256"] for r in kept}
+    removed = {r["protein_id"] for r in excluded}
+    if (len(kept)!=len(retained) or len(excluded)!=len(removed) or removed.intersection(retained)
+            or len(kept)+len(excluded)!=prov["source_records"]):
+        raise ValueError("Incomplete or duplicate protein provenance")
+    ids = []
+    for pid,sequence in fasta(path):
+        if not sequence or retained.get(pid)!=hashlib.sha256(sequence.encode("ascii")).hexdigest():
+            raise ValueError("Untraced protein in external library: "+pid)
+        ids.append(pid)
+    if set(ids)!=set(retained):
+        raise ValueError("Clean library and retention table differ")
     if not ids or len(set(ids)) != len(ids):
         raise ValueError("Missing or duplicate protein identifier")
     target_ids = {t["id"] for e in scan["events"] for g in e["genes"] for t in g["transcripts"]}
@@ -117,6 +149,7 @@ def project(args, st):
     lib = Path(args.proteins).resolve()
     st.record(lib, args.provenance)
     ids, prov = validate_library(lib, args.provenance, scan)
+    st.record(*(Path(args.provenance).parent/name for name in ("kept_proteins.tsv","excluded_proteins.tsv")))
     table(st.out/"reference_provenance.tsv",[prov])
     mp = shutil.which(args.miniprot)
     if not mp:

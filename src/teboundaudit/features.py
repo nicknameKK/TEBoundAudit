@@ -56,6 +56,26 @@ def valid_hit(h, cfg):
                 and all(m in cfg["transcript"]["canonical"] for m in h["motifs"]))
 
 
+def paralog_conflict(hits, models, cfg):
+    """An independent overlapping pair can veto even a higher scoring spanning alignment."""
+    minimum = cfg["homology"]["min_anchor_aa"]
+    for i,left in enumerate(models):
+        for right in models[i+1:]:
+            a,b = left["tid"],right["tid"]
+            for x in hits:
+                u = x["segments"][a]
+                if length(u) < minimum:
+                    continue
+                for y in hits:
+                    if x["ref"] != y["ref"] or x["hit_id"] == y["hit_id"]:
+                        continue
+                    v = y["segments"][b]
+                    if length(v) >= minimum and (length(intersect(u,v)) >
+                            min(length(u),length(v))*cfg["split"]["max_shorter_segment_overlap"]):
+                        return [x["hit_id"],y["hit_id"]]
+    return []
+
+
 def analyze(e, projection, support, cfg):
     H, O = cfg["homology"], cfg["overlap"]
     hits, aligned = hits_for(e, projection["hits"], H)
@@ -82,8 +102,15 @@ def analyze(e, projection, support, cfg):
             nonte = minus(cds, e["te"]+e["uncertain"])
             hc = best["cds"] if best else []
             cov = length(intersect(hc,cds))/length(cds)
-            strong = bool(best and cov >= H["strong_model_fraction"] and
-                          length(best["segments"][t["id"]])/best["L"] >= H["strong_query_fraction"])
+            strong_hits = [h["hit_id"] for h in candidates
+                           if on_model(h,t) >= length(cds)*H["strong_model_fraction"] and
+                           length(h["segments"][t["id"]])/h["L"] >= H["strong_query_fraction"]]
+            strong = bool(strong_hits)
+            # A non-TE part of the same unspliced exon alone cannot prove exonization.
+            host_anchor = any(
+                (intersect([x],suspects) and length(intersect([y],nonte)) >= 3)
+                or (intersect([y],suspects) and length(intersect([x],nonte)) >= 3)
+                for x,y in zip(cds,cds[1:]))
             restore = minus(hc,cds)
             recovered = length(best["query"])-length(best["segments"][t["id"]]) if best else 0
             canonical = all(x in cfg["transcript"]["canonical"] for x in status["motifs"])
@@ -98,8 +125,7 @@ def analyze(e, projection, support, cfg):
                      canonical=canonical, suspects=suspects,cds_bp=length(cds), bp=bp,local=local,
                      exon_bp=[length(intersect([x],e["te"])) for x in t["exons"]],
                      intron_bp=[length(intersect([x],e["te"])) for x in gaps(t["exons"])],
-                     frac=sum(bp)/length(cds),terminal=terminal,anchor=any(
-                         b-a >= H["min_anchor_aa"]*3 for a,b in nonte),
+                     frac=sum(bp)/length(cds),terminal=terminal,anchor=host_anchor,strong_hits=strong_hits,
                      candidate=bool(terminal >= O["terminal_extension_bp"] or any(
                          n >= O["min_local_cds_bp"] and f >= O["min_local_cds_fraction"] for n,f in zip(bp,local))),
                      best=best,margin=margin, strong=strong, agrees=agree(t,best,H),cov=cov,
@@ -128,6 +154,7 @@ def analyze(e, projection, support, cfg):
         separate = len(set(h["hit_id"] for h in by_member))==len(reps)
         if separate:
             tandem = split_metrics([h["segments"][m["tid"]] for m,h in zip(reps,by_member)],by_member[0]["L"])
+    rivals = paralog_conflict(hits,reps,cfg) if bridge else []
     focus = bridge or reps[0]["best"]
     chosen = [bridge]*len(reps) if bridge else by_member
     segs = [h["segments"][m["tid"]] if h else [] for h,m in zip(chosen,reps)]
@@ -174,7 +201,13 @@ def analyze(e, projection, support, cfg):
              domain_aa=[m["domain_aa"] for m in models])
     for k in ("host_junction_reads","te_junction_reads","skip_junction_reads","terminal_crossing_reads","full_length_molecules"):
         f[k] = [m[k] for m in models]
+    unassigned = not aligned and any(
+        h["strand"] == e["strand"] and h["identity"] >= H["min_aa_identity"]
+        and length(h["query"]) >= H["min_anchor_aa"] for h in projection["hits"])
+    if unassigned:
+        f["projection_status"] = "off_locus_competition"
     obj = dict(f=f,models=models,bridge=bridge,bridge_ok=valid_hit(bridge,cfg),tandem=tandem,
+               rival_pair=rivals,
                distinct=separate,others=e["others"],te=e["te"],any_host=bool(aligned),has_te=bool(e["te"]),
                competing=any(m["margin"] is not None and m["margin"]<H["min_score_margin_fraction"] for m in models))
     return obj,jrows,drows,checks
