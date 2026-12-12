@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_p2_assets
+#BSUB -n 2
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+source "${LS_SUBCWD:?}/cluster/phase2_env.sh"
+[[ "$LSB_DJOB_NUMPROC" == 2 && "$key" == assets ]]
+python -u cluster/assets2b.py --out assets
+(cd assets && sha256sum --quiet -c SHA256SUMS.txt)
+cat assets/GAPS.tsv

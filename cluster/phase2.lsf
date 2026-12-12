@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_p2_scan
+#BSUB -n 12
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+source "${LS_SUBCWD:?}/cluster/phase2_env.sh"
+[[ "$LSB_DJOB_NUMPROC" == 12 ]]
+n=$(cat SHARD_COUNT)
+seqid=$(cat SEQID)
+rg="$HOME/workstation/changeT2Tgenome/RG_T2T_reference"
+repeats="$HOME/workstation/T2T/7_Annotation/1_Repeat/LB.fa.out"
+mp="$HOME/BrassiTrace/tools/miniprot-0.18/miniprot"
+prep="$root/runs/p1.mdARXBWJ/prep"
+case "$key" in
+    scan)
+        python -m unittest discover -s tests -v > tests.log 2>&1 || { tail -60 tests.log; exit 1; }
+        tail -4 tests.log
+        printf '%s  %s\n' \
+          10de92de55f2628374fbdb7519f2faa59fecad7869cdfd4e27b84422d1666326 "$rg/LB.fa" \
+          8c7eeefb6ba11430f48b106e50248b9fbde9cafdbfa4d9559ce9f4c0d51f3a44 "$rg/LB_final.evm.gff3" \
+          f076ca652fc0a7378c0029dde5bd85eded130669a8b07d90b6ce0283a557b578 "$repeats" \
+          5d8c105525ceb94b26bf7b44844c60feb4482ef546f5aba6344bccc8a8e3dd8e "$prep/clean_host.faa" \
+          63a7b65a5af0040309b97d35f468e34be3791aeeba961db64d73bc4dc3b9767a "$mp" > INPUT_LOCK.sha256
+        sha256sum -c INPUT_LOCK.sha256
+        echo "scan $(date -Is) $seqid"
+        cli scan-loci --seqid "$seqid" --fasta "$rg/LB.fa" --genes "$rg/LB_final.evm.gff3" \
+            --te "$repeats" --species "Raphanus sativus" --assembly NAU-RG --sample RG --out scan
+        wc -l scan/{events,models,excluded,rejected_models}.tsv
+        echo "domains $(date -Is)"
+        python -u cluster/chr_domains.py --scan scan --out domains
+        wc -l domains/*.domtblout
+        ;;
+    part*)
+        i=$((10#${key#part}))
+        [[ "$i" -lt "$n" ]]
+        printf '%s  %s\n' 63a7b65a5af0040309b97d35f468e34be3791aeeba961db64d73bc4dc3b9767a "$mp" | sha256sum -c -
+        cli project --scan scan --proteins "$prep/clean_host.faa" --provenance "$prep/provenance.json" \
+            --miniprot "$mp" --threads 12 --shard-index "$i" --shard-count "$n" --recheck-empty \
+            --out "project/$key"
+        ;;
+    merge)
+        (cd domains && sha256sum --quiet -c SHA256SUMS.txt)
+        sha256sum -c INPUT_LOCK.sha256
+        cli audit-evidence --scan scan --project project --domains domains/viridiplantae.domtblout \
+            --domains domains/tir.domtblout --out evidence
+        cli triage --evidence evidence --out result
+        (cd result && sha256sum --quiet -c SHA256SUMS.txt)
+        wc -l result/audit.tsv
+        if [[ -f cluster/chr_review.py ]]; then python cluster/chr_review.py --out review; fi
+        ;;
+    *) exit 3 ;;
+esac
