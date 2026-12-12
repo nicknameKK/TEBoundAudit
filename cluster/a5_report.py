@@ -117,6 +117,16 @@ risk=[r for r in reviews if r["draft_lost_bp"]>0 and r["novel_reads_all_zero"]]
 table_risk=md(["基因","审查状态","未保留原 CDS bp","新增接头数","原接头竞争样本数"],
               [("/".join(json.loads(r["gene_ids"])),r["draft_review"],r["draft_lost_bp"],
                 r["new_junctions"],r["competing_original_samples"]) for r in risk[:8]])
+tab_splits=md(["基因","达标样本","链特异达标","代表样本","新接头片段","跨界片段","新增 TE bp","导出"],
+              [(genes(r),r["passing"],r["stranded"],r["representative_sample"],vector(r,"novel_reads"),vector(r,"crossing_reads"),
+                r["draft_added_te_bp"],"是" if r["exported"]=="true" else "否")
+               for r in recovered if r["recovery_candidate"]=="TE_SPLIT_GENE"])
+pure_notes=[]
+for r in te:
+    if r["pure"]=="true":
+        for mod in json.loads(r["models"]):
+            pure_notes.append(f'- **{mod["gene_id"]}** 的原 CDS 中有 {mod["te_bp"]:,}/{mod["cds_bp"]:,} bp 与明确 TE 重叠（{mod["cds_te_fraction"]:.2%}）。核心域为 {"、".join(mod["domain_ids"])}，并集 {mod["domain_aa"]} aa，占比 {mod["domain_fraction"]:.2%}。宿主参考命中为 {r["host_ref_ids"]}，转录状态为 {r["transcript_state"]}。')
+pure_text="\n".join(pure_notes)
 tab_te=md(["B 组类别或人工队列","事件","涉及基因","基线拟清除","基线未标记"],
           [(k,v["events"],v["genes"],v["proposed_removal"],v["not_flagged"]) for k,v in t["te_review"].items()])
 review=t["te_review"]["partial_mask_rexdb"]
@@ -168,6 +178,10 @@ A 弃权率 {counts["A_abstention_rate"]:.2%}，B 弃权率 {counts["B_abstentio
 
 {tab_r}
 
+### 有样本达标的裂分草案
+
+{tab_splits}
+
 ### 正式导出的前十项
 
 {tab_top}
@@ -190,7 +204,9 @@ B 组草案中 {limits['RNA_SUPPORTED_RECOVERY']} 份具有 RNA 支持恢复标�
 
 {tab_te}
 
-部分屏蔽队列按同一模型联合门控。要求明确 TE 占比大于零且低于 80%，核心域通过原长度或比例门槛，至少有一个非 GAG 核心域，无强宿主匹配。共 {review["qualifying_transcripts"]} 条合格转录本、{review["qualifying_genes"]} 个合格基因。另列剔除全部 GAG 区间后重新计算仍达标的子集。复核队列与主标签可重叠，不能加总，未改变任何正式分类或保护标记。
+{pure_text}
+
+部分屏蔽队列按同一模型联合门控。要求明确 TE 占比大于零且低于 80%，核心域通过原长度或比例门槛，至少有一个非 GAG 核心域，无强宿主匹配。共 {review["qualifying_transcripts"]} 条合格转录本、{review["qualifying_genes"]} 个合格基因。其中 {review["events_with_strong_host_elsewhere"]} 个事件另有成员出现强宿主匹配，复核时须按表内具体合格模型定位。另列剔除全部 GAG 区间后重新计算仍达标的子集。复核队列与主标签可重叠，不能加总，未改变任何正式分类或保护标记。
 
 [全景复核表](genome/topics/te_review.tsv) · [按类别和原因拆分的摘要](genome/topics/summary.json)
 
@@ -198,7 +214,7 @@ B 组草案中 {limits['RNA_SUPPORTED_RECOVERY']} 份具有 RNA 支持恢复标�
 
 {tab_reg}
 
-每组 120 个事件，误清除、误判伪影、串联旁系误裂分三项红线均为 0。仅修改主标签为外显子化时的机制细分。Chr1 的投影与 a4 逐项核验后复用，重新执行结构域检索和 A/B 证据与决策。其余染色体逐窗重新检索。独立子窗补投影共 {counts["reprojected"]:,} 个，完整检索 {counts["reprojection_complete"]:,} 个，其中异位竞争消解 {counts["reprojection_resolved"]:,} 个。
+冻结时 123 项单元测试全部通过，后续增加的 10 项合并与专题测试全部通过。每组 120 个事件，误清除、误判伪影、串联旁系误裂分三项红线均为 0。仅修改主标签为外显子化时的机制细分。Chr1 的投影与 a4 逐项核验后复用，重新执行结构域检索和 A/B 证据与决策。其余染色体逐窗重新检索。独立子窗补投影共 {counts["reprojected"]:,} 个，完整检索 {counts["reprojection_complete"]:,} 个，其中异位竞争消解 {counts["reprojection_resolved"]:,} 个。
 
 除打包作业以外，记录的作业合计使用 {clock/3600:.2f} CPU 小时，最高单作业峰值内存 {max(peaks):,.0f} MB。每个染色体作业 12 槽，单节点 normal 队列。已计入曾中断的尝试（作业 {", ".join(failed) if failed else "无"}）。初版调度脚本在旧版 Bash 下展开无 RNA 的空参数数组失败。修正驱动后，已完成阶段先验摘要再复用。对照组不传文库参数，实验组显式传入同一份冻结文库表。
 
