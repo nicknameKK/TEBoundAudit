@@ -109,6 +109,39 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(self.evidence([(100, 160)], full=[rev], strand="-")[
             "transcript_state"], "observable_zero")
 
+    def test_full_utr_negative_both_genomic_ends_and_strands(self):
+        # Independent FLNCs retain the entire host chain. Their other end
+        # includes a UTR-only exon and extra bases in the first/last exon.
+        for strand in ("+", "-"):
+            for side, ext in (("right", [(480, 540)]), ("left", [(100, 160)])):
+                with self.subTest(strand=strand, side=side):
+                    def molecule(delta):
+                        if side == "right":
+                            return [(15, 45), (80, 190), (290, 350), (450, 480+delta)]
+                        return [(160-delta, 190), (290, 350), (450, 565), (610, 670)]
+
+                    neg = self.file("utr.bed", bed("n1", molecule(4), strand)
+                                    + bed("n2", molecule(9), strand))
+                    result = self.evidence(ext, strand=strand, full=[neg])
+                    self.assertEqual(result["transcript_state"], "observable_zero")
+                    self.assertEqual(result["junction_rows"][0]["full_negative_ids"], ["n1", "n2"])
+                    hit = self.file("anchor.bed", bed("p", molecule(10), strand))
+                    mixed = self.evidence(ext, strand=strand, full=[neg, hit])
+                    self.assertEqual(mixed["transcript_state"], "weak_positive")
+                    self.assertTrue(mixed["disallow_purge"])
+                    short = self.file("short.bed", bed("u", molecule(-1), strand)
+                                      + bed("v", molecule(-4), strand))
+                    unresolved = self.evidence(ext, strand=strand, full=[short])
+                    self.assertFalse(unresolved["junction_rows"][0]["full_negative_ids"])
+                    self.assertNotEqual(unresolved["transcript_state"], "observable_zero")
+
+    def test_terminal_negative_rejects_other_te_coding_overlap(self):
+        chain = [(40, 190), (290, 350), (450, 482)]
+        full = self.file("utr.bed", bed("a", chain)+bed("b", chain))
+        result = self.evidence([(120, 145), (480, 540)], full=[full])
+        self.assertFalse(result["junction_rows"][0]["full_negative_ids"])
+        self.assertTrue(result["disallow_purge"])
+
     def test_domain_union_and_evalue(self):
         dom = self.file("domains.tsv", "transcript_id\tdomain\tstart_aa\tend_aa\ti_evalue\n"
                         "tx\tRT\t1\t60\t1e-5\ntx\tINT\t55\t100\t1e-9\n"

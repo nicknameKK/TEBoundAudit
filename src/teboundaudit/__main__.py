@@ -22,7 +22,13 @@ def main(argv=None):
         sub.add_argument("--config",default=str(DATA/"config/defaults.toml"))
         for k in arguments:
             sub.add_argument("--"+k,required=True)
+        if name=="scan-loci":
+            sub.add_argument("--seqid", help="Restrict scanning to this exact reference sequence")
         if name=="project":
+            sub.add_argument("--shard-count", type=int, default=1)
+            sub.add_argument("--shard-index", type=int, default=0, help="Zero-based round-robin partition")
+            sub.add_argument("--recheck-empty", action="store_true",
+                             help="Check single-gene no-hit calls against an isolated core if neighbors compete")
             sub.add_argument("--miniprot",default="miniprot")
             sub.add_argument("--threads",type=int)
         if name=="audit-evidence":

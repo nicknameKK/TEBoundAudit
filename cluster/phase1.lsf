@@ -48,6 +48,8 @@ echo "Prepare $(date -Is)"
 panel=()
 if [[ -e PANEL && "$(cat PANEL)" == additional_divergence ]]; then
     panel=(--divergence)
+elif [[ -e PANEL && "$(cat PANEL)" == phase15_holdout ]]; then
+    panel=(--holdout "$root/runs")
 fi
 python -u benchmarks/tier1/prepare.py --config "$cfg" --out prep "${panel[@]}"
 cp prep/INPUT_MANIFEST.tsv INPUT_MANIFEST.tsv
@@ -72,6 +74,18 @@ cli triage --evidence homology_evidence --out homology
 cli score --truth sim/truth.tsv --predictions homology/audit.tsv --out score_homology
 echo "Independent validation $(date -Is)"
 python benchmarks/tier1/verify.py
+if [[ -e PANEL && "$(cat PANEL)" == phase15_holdout ]]; then
+    echo "Frozen projection regression $(date -Is)"
+    for prior in p1.mdARXBWJ p1.SIJ0CltD; do
+        old="$root/runs/$prior"
+        d="regression/$prior"
+        mkdir -p "$d"
+        cli audit-evidence --scan "$old/scan" --project "$old/project" --sj "$old/sim/sj.tab" \
+          --full "$old/sim/full.bed12" --domains "$old/sim/domains.tsv" --out "$d/evidence"
+        cli triage --evidence "$d/evidence" --out "$d/result"
+        cli score --truth "$old/sim/truth.tsv" --predictions "$d/result/audit.tsv" --out "$d/score"
+    done
+fi
 if [[ -f FIRST_RUN ]]; then
     prior=$(cat FIRST_RUN)
     [[ "$prior" =~ ^p1\.[A-Za-z0-9]+$ ]]

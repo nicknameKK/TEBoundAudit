@@ -49,6 +49,26 @@ def _covers(chain, cds):
             and all(any(x <= a and b <= y for x, y in chain) for a, b in cds))
 
 
+def _negative_chain(chain, retained, extensions, suspects, anchor):
+    """Allow terminal jitter but require a complete, TE-negative host path.
+
+    Blocks are on the forward genome on either strand. UTRs on the opposite
+    end or additional UTR exons must not disturb the retained coding chain.
+    The anchor threshold is exclusive for a negative call.
+    """
+    if not _covers(chain, retained):
+        return False
+    for x, side in extensions:
+        if side == "right" and chain[-1][1] >= x + anchor:
+            return False
+        if side == "left" and chain[0][0] <= x - anchor:
+            return False
+    # A second suspect fragment elsewhere in the same chain can still
+    # provide direct contrary evidence even if the terminal edge is clean.
+    return not any(min(b, y) - max(a, x) >= anchor
+                   for a, b in chain for x, y in suspects)
+
+
 # Coordinate-free hits and unrecognized domain names are review clues only.
 _TE = re.compile(
     r"(?<![A-Za-z0-9])(?:gag|pol|rt|rvt(?:_[12])?|int|integrase|rh|rnase[-_ ]?h|"
@@ -304,9 +324,8 @@ class Support:
                 if _covers(chain, cds):
                     matched.append(ident)
                     continue
-                if ((extension or skip) and _covers(chain, retained)
-                        and all(chain[-1][1] == x if side == "right" else chain[0][0] == x
-                                for x, side in extension)):
+                if (extension or skip) and _negative_chain(
+                        chain, retained, extension, parts, cfg["min_anchor_bp"]):
                     negative.append(ident)
                 elif (set(required) & links or
                       any(a < edge < b for edge, _ in extension for a, b in chain)):

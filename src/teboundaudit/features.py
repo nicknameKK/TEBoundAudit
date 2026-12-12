@@ -1,6 +1,8 @@
 """Derive per-event and transcript evidence, independent of benchmark labels."""
+from itertools import product
+import json
 from pathlib import Path
-from .common import (digest, dump, table, union, length, intersect, minus, distance, gaps, orf, seqpart)
+from .common import (digest, load, table, union, length, intersect, minus, distance, gaps, orf, seqpart)
 from .support import Support
 
 
@@ -30,16 +32,20 @@ def on_model(h, t):
     return length(intersect(h["cds"],t["cds"]))
 
 
-def hit_order(h):
-    return h["score"], h["identity"], length(h["query"]), h["ref"]
+def hit_order(h, cfg):
+    """Only the reference and the DNA alignment may affect hit ordering."""
+    qcov = length(h["query"]) / h["L"]
+    return (valid_hit(h, cfg), qcov >= cfg["homology"]["strong_query_fraction"],
+            h["score"] * qcov, h["score"], h["identity"], h["ref"])
 
 
-def hits_for(e, hits, c):
+def hits_for(e, hits, cfg):
+    c = cfg["homology"]
     aligned = [h for h in hits if h["strand"] == e["strand"] and any(
         on_model(h,t) for g in e["genes"] for t in g["transcripts"])]
     trusted = [h for h in aligned if h["identity"] >= c["min_aa_identity"]
                and length(h["query"]) >= max(c["min_anchor_aa"],c["min_host_hit_query_fraction"] * h["L"])]
-    return sorted(trusted,key=hit_order,reverse=True), aligned
+    return sorted(trusted,key=lambda h: hit_order(h,cfg),reverse=True), aligned
 
 
 def agree(t, h, c):
@@ -76,9 +82,69 @@ def paralog_conflict(hits, models, cfg):
     return []
 
 
+def model_order(m, cfg):
+    """Choose a display representative, never a shortcut for isoform decisions."""
+    return (hit_order(m["best"], cfg) if m["best"] else (),
+            m["orf"]["complete"], m["canonical"], m["cds_bp"], m["cds"])
+
+
+def select_context(reps, hits, cfg, projection_status, off_locus):
+    """One transcript per member, in transcription order. Hits are already ranked."""
+    minimum = cfg["homology"]["min_anchor_aa"]
+    tids = [m["tid"] for m in reps]
+    by_member = [m["best"] for m in reps]
+    bridge, tandem, rivals, shared = None, None, [], set()
+    separate = False
+    if len(reps) > 1:
+        per_ref = []
+        for tid in tids:
+            choices = {}
+            for h in hits:
+                if length(h["segments"][tid]) >= minimum:
+                    choices.setdefault(h["ref"], h)
+            per_ref.append(choices)
+        shared = set.intersection(*(set(d) for d in per_ref))
+        # A weak second copy is still evidence. Never floor it by the primary AS.
+        bridge = next((h for h in hits if all(
+            length(h["segments"][tid]) >= minimum for tid in tids)), None)
+        if shared:
+            groups = ([d[ref] for d in per_ref] for ref in sorted(shared))
+            # Compare the weakest member first, with exactly the same six fields.
+            by_member = max(groups, key=lambda group: sorted(hit_order(h,cfg) for h in group))
+            separate = len({h["hit_id"] for h in by_member}) == len(reps)
+            if separate:
+                tandem = split_metrics([h["segments"][tid] for tid,h in zip(tids,by_member)],
+                                       by_member[0]["L"])
+        if bridge:
+            rivals = paralog_conflict(hits,reps,cfg)
+    chosen = [bridge]*len(reps) if bridge else by_member
+    segs = [h["segments"][tid] if h else [] for h,tid in zip(chosen,tids)]
+    if len({h["ref"] for h in chosen if h}) == 1:
+        sm = split_metrics(segs, next(h["L"] for h in chosen if h))
+    else:
+        sm = dict(query_segments0=segs, member_query_coverage=[length(seg)/h["L"] if h else 0
+                   for seg,h in zip(segs,chosen)], union_query_coverage=None,coverage_gain=None,
+                   max_shorter_overlap=None,max_query_gap_fraction=None,ordered_n_to_c=False)
+    if len(reps)==1:
+        sm["coverage_gain"] = reps[0]["gain"]
+        if chosen[0]:
+            sm["union_query_coverage"] = length(chosen[0]["query"])/chosen[0]["L"]
+    selected = {h["hit_id"]:h for h in chosen if h}
+    any_host = any(m["any_host"] for m in reps)
+    if not any_host and off_locus:
+        projection_status = "off_locus_competition"
+    sm.update(has_shared_ref=bool(shared), projection_status=projection_status,
+              host_ref_ids=[h["ref"] for h in selected.values()],
+              projection_ids=list(selected),query_length_aa=[h["L"] for h in selected.values()],
+              aa_identity=[h["identity"] for h in selected.values()],single_projection_bridge=bool(bridge))
+    return dict(member_tids=tids, f=sm, bridge=bridge, bridge_ok=valid_hit(bridge,cfg),
+                tandem=tandem, rival_pair=rivals, distinct=separate, any_host=any_host,
+                competing=any(m["competing"] for m in reps)), list(selected.values())
+
+
 def analyze(e, projection, support, cfg):
     H, O = cfg["homology"], cfg["overlap"]
-    hits, aligned = hits_for(e, projection["hits"], H)
+    hits, aligned = hits_for(e, projection["hits"], cfg)
     models, jrows, drows, checks = [], [], [], []
     for g in e["genes"]:
         for t in g["transcripts"]:
@@ -129,95 +195,105 @@ def analyze(e, projection, support, cfg):
                      candidate=bool(terminal >= O["terminal_extension_bp"] or any(
                          n >= O["min_local_cds_bp"] and f >= O["min_local_cds_fraction"] for n,f in zip(bp,local))),
                      best=best,margin=margin, strong=strong, agrees=agree(t,best,H),cov=cov,
+                     hit_order=hit_order(best,cfg) if best else None,
+                     any_host=any(on_model(h,t) for h in aligned),
+                     competing=margin is not None and margin < H["min_score_margin_fraction"],
                      boundary_match=match, suspect_cov=ratio(length(intersect(suspects,hc)),length(suspects)),
                      gain=ratio(recovered, best["L"] if best else 0), added=recovered,restore=restore,
                      te_dist=distance(restore,e["te"]), borrowed=bool(intersect(restore,[g[:2] for g in e["others"]])),
                      any_N=any("N" in seqpart(e,a,b) for a,b in restore),
                      host_length=length(nonte),projected_ok=valid_hit(best,cfg))
             models.append(m)
-    reps = [next(m for m in models if m["gid"] == gid) for gid in e["gene_ids"]]
-    def refs(m):
-        return {h["ref"] for h in hits if length(h["segments"][m["tid"]])>=H["min_anchor_aa"]}
-    shared = set.intersection(*(refs(m) for m in reps)) if len(reps)>1 else set()
-    bridge = next((h for h in hits if len(reps)>1 and
-                   all(h["segments"][m["tid"]] for m in reps)),None)
-    by_member = [m["best"] for m in reps]
-    separate = False
-    tandem = None
-    if shared:
-        choices = []
-        for ref in sorted(shared):
-            hs = [next(h for h in hits if h["ref"] == ref and
-                       length(h["segments"][m["tid"]])>=H["min_anchor_aa"]) for m in reps]
-            choices.append((sum(h["score"] for h in hs),ref,hs))
-        by_member = max(choices)[2]
-        separate = len(set(h["hit_id"] for h in by_member))==len(reps)
-        if separate:
-            tandem = split_metrics([h["segments"][m["tid"]] for m,h in zip(reps,by_member)],by_member[0]["L"])
-    rivals = paralog_conflict(hits,reps,cfg) if bridge else []
-    focus = bridge or reps[0]["best"]
-    chosen = [bridge]*len(reps) if bridge else by_member
-    segs = [h["segments"][m["tid"]] if h else [] for h,m in zip(chosen,reps)]
-    single_ref = len(set(h["ref"] for h in chosen if h)) == 1
-    if single_ref and any(chosen):
-        sm = split_metrics(segs, next(h["L"] for h in chosen if h))
-    else:
-        sm = dict(query_segments0=segs, member_query_coverage=[length(seg)/h["L"] if h else 0
-                   for seg,h in zip(segs,chosen)], union_query_coverage=None,coverage_gain=None,
-                   max_shorter_overlap=None,max_query_gap_fraction=None,ordered_n_to_c=False)
-    if len(reps)==1:
-        sm["coverage_gain"] = reps[0]["gain"]
-        if focus:
-            sm["union_query_coverage"] = length(focus["query"])/focus["L"]
-    selected = {h["hit_id"]:h for h in chosen if h}
-    m0 = models[0]
+    off_locus = projection.get("off_locus",False) or any(
+        h["strand"] == e["strand"] and h["identity"] >= H["min_aa_identity"]
+        and length(h["query"]) >= H["min_anchor_aa"] for h in projection["hits"])
+    groups = [sorted((m for m in models if m["gid"] == gid),
+                     key=lambda m: model_order(m,cfg), reverse=True) for gid in e["gene_ids"]]
+    contexts = product(*groups)
+    reps = next(contexts)
+    obj, selected = select_context(reps,hits,cfg,projection["status"],off_locus)
+    # Distinct isoforms only compete within their own contexts. In particular the
+    # transcript chosen for the summary never decides the fate of its siblings.
+    obj["alternatives"] = [select_context(group,hits,cfg,projection["status"],off_locus)[0]
+                           for group in contexts]
+    m0 = reps[0]
     f = {k:e[k] for k in ("event_id","seqid","assembly_id","sample_id","strand","start0","end0",
                             "gene_ids","intergene_gaps_bp","intervening_te_bp","window_id","n_gap_bp")}
     def flat(k):
         return [v for m in models for v in m[k]]
-    f.update(**sm,transcript_ids=[m["tid"] for m in models],model_scope=[m["scope"] for m in models],
+    f.update(**obj["f"],transcript_ids=[m["tid"] for m in models],model_scope=[m["scope"] for m in models],
              te_ids=[r[2] for r in e["repeats"]],te_classes=[r[3] for r in e["repeats"]],
              te_distance_bp=distance([[e["start0"],e["end0"]]],e["te"]),
              uncertain_repeat_bp=length(intersect([[e["start0"],e["end0"]]],e["uncertain"])),
              exon_te_bp=flat("exon_bp"),cds_te_bp=flat("bp"),intron_te_bp=flat("intron_bp"),
              cds_bp=[m["cds_bp"] for m in models],cds_te_fraction=[m["frac"] for m in models],
              suspect_interval0=flat("suspects"),local_te_fraction=flat("local"),
-             terminal_te_bp=max(m["terminal"] for m in models),has_shared_ref=bool(shared),
-             projection_status=projection["status"],host_ref_ids=[h["ref"] for h in selected.values()],
-             projection_ids=list(selected),query_length_aa=[h["L"] for h in selected.values()],
-             aa_identity=[h["identity"] for h in selected.values()],score_margin=[m["margin"] for m in models],
-             model_cds_coverage=[m["cov"] for m in models],single_projection_bridge=bool(bridge),
+             terminal_te_bp=max(m["terminal"] for m in models),score_margin=[m["margin"] for m in models],
+             model_cds_coverage=[m["cov"] for m in models],
              suspect_host_coverage=m0["suspect_cov"] if m0["best"] and m0["suspects"] else None,
              boundary_delta_bp=[[m["best"]["cds"][0][0]-m["cds"][0][0],
                                  m["best"]["cds"][-1][1]-m["cds"][-1][1]] if m["best"] else None for m in models],
              recovered_intervals0=m0["restore"] if len(reps)==1 else [],
              recovered_aa=m0["added"] if len(reps)==1 else None,
-             orf_complete=[m["orf"]["complete"] for m in models]+[h["complete"] for h in selected.values()],
-             ptc_counts=[m["orf"]["ptc"] for m in models]+[h["ptc"] for h in selected.values()],
-             frameshift_counts=[h["fs"] for h in selected.values()],
-             splice_motifs=[m["orf"]["motifs"] for m in models]+[h["motifs"] for h in selected.values()],
+             orf_complete=[m["orf"]["complete"] for m in models]+[h["complete"] for h in selected],
+             ptc_counts=[m["orf"]["ptc"] for m in models]+[h["ptc"] for h in selected],
+             frameshift_counts=[h["fs"] for h in selected],
+             splice_motifs=[m["orf"]["motifs"] for m in models]+[h["motifs"] for h in selected],
              transcript_state=m0["transcript_state"] if len({m["transcript_state"] for m in models})==1 else "mixed",
              domain_ids=flat("domain_ids"),domain_fraction=[m["domain_fraction"] for m in models],
              domain_aa=[m["domain_aa"] for m in models])
     for k in ("host_junction_reads","te_junction_reads","skip_junction_reads","terminal_crossing_reads","full_length_molecules"):
         f[k] = [m[k] for m in models]
-    unassigned = not aligned and any(
-        h["strand"] == e["strand"] and h["identity"] >= H["min_aa_identity"]
-        and length(h["query"]) >= H["min_anchor_aa"] for h in projection["hits"])
-    if unassigned:
-        f["projection_status"] = "off_locus_competition"
-    obj = dict(f=f,models=models,bridge=bridge,bridge_ok=valid_hit(bridge,cfg),tandem=tandem,
-               rival_pair=rivals,
-               distinct=separate,others=e["others"],te=e["te"],any_host=bool(aligned),has_te=bool(e["te"]),
-               competing=any(m["margin"] is not None and m["margin"]<H["min_score_margin_fraction"] for m in models))
+    obj.update(f=f,models=models,others=e["others"],te=e["te"],has_te=bool(e["te"]))
     return obj,jrows,drows,checks
+
+
+def projection_rows(st, project, scan_sha256, events):
+    """Verify each shard, including its own scan order, and restore global scan order."""
+    folder = Path(project).resolve()
+    index = folder / "shards.json"
+    folders = [folder]
+    if index.exists():
+        st.record(index)
+        names = load(index)["shards"]
+        if (not isinstance(names,list) or not names or
+                any(not isinstance(n,str) or not n or Path(n).name != n or n == ".." for n in names)):
+            raise ValueError("Invalid project shard names")
+        folders = [(folder/n).resolve(strict=True) for n in names]
+        if any(p.parent != folder for p in folders) or len(set(folders)) != len(folders):
+            raise ValueError("Duplicate or external project shard")
+        st.params["project_shards"] = names
+    order = {e["event_id"]:i for i,e in enumerate(events)}
+    if len(order) != len(events):
+        raise ValueError("Duplicate scan event")
+    rows = {}
+    libraries = set()
+    for part in folders:
+        proj = st.previous(part,"project.json")
+        libraries.add(proj.get("query_sha256"))
+        if len(libraries) > 1:
+            raise ValueError("Mixed host libraries across projection shards")
+        if scan_sha256 != proj["scan_sha256"]:
+            raise ValueError(f"Projection attached to another scan: {part.name}")
+        last = -1
+        for row in proj["events"]:
+            eid = row["event_id"]
+            if eid not in order or eid in rows:
+                raise ValueError(f"Unknown or duplicate projection event: {eid}")
+            if order[eid] <= last:
+                raise ValueError(f"Projection order differs from scan in {part.name}")
+            rows[eid] = row
+            last = order[eid]
+    if len(rows) != len(events):
+        raise ValueError(f"Missing {len(events) - len(rows)} projection events")
+    del proj
+    for eid in order:
+        yield rows.pop(eid)
 
 
 def evidence(args, st):
     scan = st.previous(args.scan,"scan.json")
-    proj = st.previous(args.project,"project.json")
-    if digest(Path(args.scan)/"scan.json") != proj["scan_sha256"]:
-        raise ValueError("Projection attached to another scan")
+    projections = projection_rows(st,args.project,digest(Path(args.scan)/"scan.json"),scan["events"])
     paths = {}
     for k in ("sj","full","bam","domains"):
         paths[k] = []
@@ -231,15 +307,20 @@ def evidence(args, st):
                 seen.add(sha)
     st.params["evidence_files"] = paths
     sup = Support(st.cfg,**paths)
-    data, js, ds, os = [], [], [], []
-    for e,pr in zip(scan["events"],proj["events"],strict=True):
-        if e["event_id"] != pr["event_id"]:
-            raise ValueError("Event mismatch")
-        obj,j,d,o = analyze(e,pr,sup,st.cfg)
-        data.append(obj)
-        js.extend(j)
-        ds.extend(d)
-        os.extend(o)
-    for name,rows in [("features",[x["f"] for x in data]),("junctions",js),("domains",ds),("orf_checks",os)]:
+    features, js, ds, os = [], [], [], []
+    with (st.out/"evidence.json").open("x",encoding="utf8") as out:
+        out.write("[")
+        for e,pr in zip(scan["events"],projections,strict=True):
+            if e["event_id"] != pr["event_id"]:
+                raise ValueError("Event mismatch")
+            obj,j,d,o = analyze(e,pr,sup,st.cfg)
+            if features:
+                out.write(",\n")
+            json.dump(obj,out,ensure_ascii=False,separators=(",",":"))
+            features.append(obj["f"])
+            js.extend(j)
+            ds.extend(d)
+            os.extend(o)
+        out.write("]\n")
+    for name,rows in [("features",features),("junctions",js),("domains",ds),("orf_checks",os)]:
         table(st.out/(name+".tsv"),rows)
-    dump(st.out/"evidence.json",data)

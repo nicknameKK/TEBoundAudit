@@ -1,6 +1,10 @@
 """One miniprot invocation per isolated window. Rebuild amino-acid sets from cg."""
 from collections import Counter
 import hashlib
+import json
+import csv
+from contextlib import ExitStack
+from .common import encoded, seqpart
 import gzip
 import os
 from pathlib import Path
@@ -88,9 +92,11 @@ def parse(lines, e):
         if dq!=h["qe"]-h["qs"] or dt!=h["b"]-h["a"]:
             raise ValueError("PAF endpoints disagree with CIGAR")
         h["cds"].sort()
-        status = orf(e, h["cds"])
+        status = orf(dict(e, strand=h["strand"]), h["cds"])
         h.update(complete=status["complete"],motifs=status["motifs"])
         seg = {t["id"]: [] for g in e["genes"] for t in g["transcripts"]}
+        eligible = [t for g in e["genes"] for t in g["transcripts"]
+                    if intersect(h["cds"], t["cds"])]
         aa = []
         first = h["a"] if h["strand"] == "+" else h["b"]-1
         for q,bases in codons(h["cigar"],h["qs"],first,h["strand"]):
@@ -98,10 +104,9 @@ def parse(lines, e):
                 raise ValueError("CIGAR exceeds query range")
             aa.append([q,q+1])
             # Majority rule assigns a split codon to at most one adjacent member.
-            for g in e["genes"]:
-                for t in g["transcripts"]:
-                    if sum(any(l<=x<r for l,r in t["cds"]) for x in bases) >= 2:
-                        seg[t["id"]].append([q,q+1])
+            for t in eligible:
+                if sum(any(l<=x<r for l,r in t["cds"]) for x in bases) >= 2:
+                    seg[t["id"]].append([q,q+1])
         h["query"] = union(aa)
         h["segments"] = {k:union(v) for k,v in seg.items()}
     return hits, seen
@@ -144,6 +149,72 @@ def validate_library(path, provenance, scan):
     return set(ids), prov
 
 
+def partition(events, index, count):
+    if not 0 <= index < count:
+        raise ValueError("Require 0 <= shard-index < shard-count")
+    return events[index::count]
+
+
+def write_command(log, argv, kind, event_id=None):
+    print(json.dumps(dict(event_id=event_id, kind=kind, argv=argv), separators=(",",":")),
+          file=log, flush=True)
+
+
+def run_window(e, raw, cmd, lib, ids, c, log, core=False):
+    k = e["event_id"]
+    name = k + (".core" if core else "")
+    win = raw/(name+".fa")
+    win.write_text(">"+k+"\n"+e["dna"]+"\n")
+    argv = [*cmd,str(win),str(lib)]
+    write_command(log,argv,"core" if core else "window",k)
+    file = raw/(name+".gff3")
+    with open(file,"wb") as out, open(raw/(name+".log"),"wb") as err:
+        subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err, check=True)
+    with open(file) as f:
+        hits, seen = parse(f,e)
+    with open(file,"rb") as src, gzip.open(str(file)+".gz","wb",compresslevel=3) as dst:
+        shutil.copyfileobj(src,dst)
+    file.unlink()
+    if set(seen) - ids:
+        raise ValueError("Unexpected query identifiers")
+    capped = [q for q,v in seen.items() if v >= min(c["N"],c["outn"])]
+    status = "incomplete" if set(seen) != ids else "capped" if capped else "complete"
+    for h in hits:
+        h["window_kind"] = "core" if core else "window"
+        if core:
+            h["hit_id"] += ".core"
+    return hits,dict(status=status, queries_seen=len(seen), capped=capped, total_hits=len(hits))
+
+
+def relevant(e, hits, H):
+    aligned, neighbor = [], False
+    for h in hits:
+        if h["strand"] != e["strand"]:
+            continue
+        if any(intersect(h["cds"],t["cds"]) for g in e["genes"] for t in g["transcripts"]):
+            aligned.append(h)
+        elif h["identity"] >= H["min_aa_identity"] and length(h["query"]) >= H["min_anchor_aa"]:
+            neighbor = True
+    return aligned,neighbor
+
+
+def core_check(e, core_hits, audit, H):
+    # A clipped window may veto absence, never nominate a corrected boundary.
+    aligned, neighbor = relevant(e, core_hits, H)
+    if audit["status"] != "complete":
+        return "unresolved"
+    return "host_overlap" if aligned else "competitor" if neighbor else "clear"
+
+
+def write_hits(hits, writers):
+    for h in hits:
+        writers[0].writerow([encoded(v) for v in h.values()])
+        for a,b in h["cds"]:
+            writers[1].writerow([h["event_id"],h["hit_id"],a,b])
+        for tid,qs in h["segments"].items():
+            writers[2].writerow([h["event_id"],h["hit_id"],tid,h["ref"],encoded(qs),length(qs)])
+
+
 def project(args, st):
     scan = st.previous(args.scan, "scan.json")
     lib = Path(args.proteins).resolve()
@@ -158,44 +229,59 @@ def project(args, st):
     c = st.cfg["miniprot"]
     cmd = [mp,*options(c, args.threads or c["threads"])]
     ver = cmd + ["--version"]
-    st.params["commands"].append(ver)
-    version = subprocess.check_output(ver, text=True).strip()
-    if version != c["version"]:
-        raise ValueError("Unexpected miniprot version "+version)
-    st.params.update(miniprot_version=version, query_count=len(ids))
-    rows, exons, segments, results = [], [], [], []
+    idx, count = args.shard_index, args.shard_count
+    events = partition(scan["events"],idx,count)
+    scan_sha = st.files[(Path(args.scan)/"scan.json").resolve()]["sha256"]
+    del scan
     raw = st.out/"raw"
     raw.mkdir()
-    for i,e in enumerate(scan["events"]):
-        k = e["event_id"]
-        win = raw/(k+".fa")
-        win.write_text(">"+k+"\n"+e["dna"]+"\n")
-        argv = [*cmd,str(win),str(lib)]
-        st.params["commands"].append(argv)
-        dump(st.out/"PARAMETERS.json", st.params)
-        file = raw/(k+".gff3")
-        with open(file,"wb") as out, open(raw/(k+".log"),"wb") as err:
-            subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err, check=True)
-        with open(file) as f:
-            hits, seen = parse(f,e)
-        with open(file,"rb") as src, gzip.open(str(file)+".gz","wb",compresslevel=3) as dst:
-            shutil.copyfileobj(src,dst)
-        file.unlink()  # only the temporary output after lossless compression
-        if set(seen) - ids:
-            raise ValueError("Unexpected query identifiers")
-        capped = [k for k,v in seen.items() if v >= min(c["N"],c["outn"])]
-        status = "incomplete" if set(seen) != ids else "capped" if capped else "complete"
-        rows.extend(hits)
-        for h in hits:
-            for a,b in h["cds"]:
-                exons.append(dict(event_id=k,hit_id=h["hit_id"],start0=a,end0=b))
-            for tid,qs in h["segments"].items():
-                segments.append(dict(event_id=k,hit_id=h["hit_id"],transcript_id=tid,
-                                     ref=h["ref"],query_intervals=qs,residues=length(qs)))
-        results.append(dict(event_id=k,hits=hits,status=status,queries_seen=len(seen),capped=capped))
-        print("projected",i+1,k,len(hits),status,flush=True)
-    table(st.out/"hits.tsv", rows)
-    table(st.out/"projected_exons.tsv",exons)
-    table(st.out/"query_segments.tsv",segments)
-    table(st.out/"windows.tsv",[{k:v for k,v in r.items() if k!="hits"} for r in results])
-    dump(st.out/"project.json",dict(scan_sha256=digest(Path(args.scan)/"scan.json"),events=results))
+    stream = st.out/"project_commands.jsonl"
+    st.params.update(query_count=len(ids), commands_path=stream.name, shard_index=idx, shard_count=count)
+    H = st.cfg["homology"]
+    windows = []
+    with ExitStack() as stack:
+        log = stack.enter_context(stream.open("x",encoding="utf8"))
+        write_command(log,ver,"version")
+        version = subprocess.check_output(ver, text=True).strip()
+        if version != c["version"]:
+            raise ValueError("Unexpected miniprot version "+version)
+        st.params.update(miniprot_version=version)
+        writers = [csv.writer(stack.enter_context((st.out/name).open("x",encoding="utf8",newline="")),
+                              delimiter="\t",lineterminator="\n")
+                   for name in ("hits.tsv","projected_exons.tsv","query_segments.tsv")]
+        writers[1].writerow(["event_id","hit_id","start0","end0"])
+        writers[2].writerow(["event_id","hit_id","transcript_id","ref","query_intervals","residues"])
+        header = False
+        dest = stack.enter_context((st.out/"project.json").open("x",encoding="utf8"))
+        dest.write('{"scan_sha256":"'+scan_sha+'","query_sha256":"'+prov["clean_sha256"]+'","events":[')
+        for i,e in enumerate(events):
+            k = e["event_id"]
+            hits, audit = run_window(e,raw,cmd,lib,ids,c,log)
+            aligned, neighbor = relevant(e,hits,H)
+            core = []
+            audit.update(core_result="not_run",core_queries=None,core_hits=None,core_status=None)
+            if (args.recheck_empty and audit["status"] == "complete" and not aligned
+                    and neighbor and len(e["genes"])==1):
+                sub = dict(e,offset=e["start0"],dna=seqpart(e,e["start0"],e["end0"]))
+                core, ca = run_window(sub,raw,cmd,lib,ids,c,log,core=True)
+                result = core_check(e,core,ca,H)
+                audit.update(core_result=result,core_queries=ca["queries_seen"],
+                             core_hits=len(core),core_status=ca["status"])
+                neighbor = result != "clear"
+            for batch in (hits,core):
+                if batch and not header:
+                    writers[0].writerow(batch[0].keys())
+                    header = True
+                write_hits(batch,writers)
+            audit.update(event_id=k,off_locus=neighbor,aligned_hits=len(aligned))
+            windows.append(audit)
+            if i:
+                dest.write(",\n")
+            json.dump(dict(audit,hits=aligned),dest,separators=(",",":"))
+            print("projected",i+1,k,len(hits),audit["status"],audit["core_result"],flush=True)
+        if not header:
+            writers[0].writerow(["event_id","hit_id"])
+        dest.write("]}\n")
+    table(st.out/"windows.tsv",windows)
+    st.params.update(commands_sha256=digest(stream),windows=len(events),
+                     core_rechecks=sum(r["core_result"]!="not_run" for r in windows))

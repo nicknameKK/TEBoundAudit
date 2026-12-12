@@ -476,15 +476,18 @@ def match_templates(models, hosts, host_genes, rejected, limit):
     return chosen
 
 
-def divergence_panel(pool, n, seed, rejected):
+def divergence_panel(pool, n, seed, rejected, excluded=None):
     """Secondary sensitivity panel. Never read predictions, projections or truth."""
-    primary = pool[:n]
+    primary = pool[:n] if excluded is None else excluded
     blocked = {r["host_gene_id"] for r in primary}
     ids = {r["gene_id"] for r in primary}
+    previous = {r["id"] for r in primary}
+    refs = {r["host_id"] for r in primary}
     selected = []
     for index, (lo,hi) in enumerate(((80,85),(85,90))):
         eligible = [r for r in pool if lo <= 100*r["aa_identity"] < hi
-                    and r["host_gene_id"] not in blocked and r["gene_id"] not in ids]
+                    and r["host_gene_id"] not in blocked and r["gene_id"] not in ids
+                    and r["id"] not in previous and r["host_id"] not in refs]
         eligible.sort(key=lambda r: digest(f'{seed}|{r["id"]}|{r["host_id"]}'))
         selected.extend(eligible[:n//2 if index == 0 else n-n//2])
     chosen = {r["id"] for r in selected}
@@ -492,7 +495,13 @@ def divergence_panel(pool, n, seed, rejected):
     return selected
 
 
-def prepare(out, config_path, divergence=False):
+HISTORY = {
+    "p1.mdARXBWJ": "e434cbbc91d88f62a094a4329da91b827b87fe13e1abed10d16f23c47d38806d",
+    "p1.SIJ0CltD": "1fb9f2de27a44e15e4b40c9db68fef7c85c038d6d0339492752b7550bd869f5d",
+}
+
+
+def prepare(out, config_path, divergence=False, holdout=None):
     if not os.environ.get("LSB_JOBID") or int(os.environ.get("LSB_DJOB_NUMPROC", "0")) != 12:
         raise RuntimeError("submit preparation with bsub -n 12")
     if Path(os.environ.get("CONDA_PREFIX", "")).name != "liftoff_lb":
@@ -508,10 +517,12 @@ def prepare(out, config_path, divergence=False):
     try:
         src = sources(Path.home())
         src.update(script=Path(__file__).resolve(), config=config_path.resolve())
+        if holdout:
+            src.update({name: holdout.resolve()/name/"prep/templates.json" for name in HISTORY})
         hashes = {name: sha(path) for name, path in src.items()}
         table(out / "INPUT_MANIFEST.tsv", ["role", "path", "bytes", "sha256", "expected_sha256"],
-              ((k, p, p.stat().st_size, hashes[k], SOURCE_LOCK.get(k, ".")) for k, p in src.items()))
-        for key, value in SOURCE_LOCK.items():
+              ((k, p, p.stat().st_size, hashes[k], SOURCE_LOCK.get(k, HISTORY.get(k, "."))) for k, p in src.items()))
+        for key, value in (SOURCE_LOCK | (HISTORY if holdout else {})).items():
             if hashes[key] != value:
                 raise ValueError(f"source lock mismatch: {key}")
         cfg = tomllib.loads(src["config"].read_text(encoding="utf-8"))
@@ -522,8 +533,17 @@ def prepare(out, config_path, divergence=False):
         rejected = []
         models = candidates(src, cfg, rejected)
         n = cfg["benchmark"]["events_per_scenario"]
-        pairs = match_templates(models, hosts, host_genes, rejected, len(models) if divergence else max(20,n))
-        if divergence:
+        pairs = match_templates(models, hosts, host_genes, rejected, len(models) if divergence or holdout else max(20,n))
+        if holdout:
+            prior = [dict(source=name, **{k:r[k] for k in ("id","gene_id","host_id","host_gene_id")})
+                     for name in HISTORY for r in json.loads(src[name].read_text())]
+            salt = f"phase15|{cfg['benchmark']['seed']}"
+            params.update(panel="phase15_holdout", identity_bins=[[.80,.85],[.85,.90]],
+                          selection="SHA256, 5 per bin, exclude all previous templates and paired references",
+                          seed_salt=salt, prior_records=len(prior))
+            write_json(out / "primary_id_exclusions.json", prior)
+            pairs = divergence_panel(pairs, n, salt, rejected, prior)
+        elif divergence:
             params.update(panel="additional_divergence", identity_bins=[[.80,.85],[.85,.90]],
                           selection="seeded SHA256, half per bin, exclude all primary gene pairs")
             write_json(out / "primary_id_exclusions.json",
@@ -556,6 +576,8 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--out", required=True, type=Path)
     cli.add_argument("--config", required=True, type=Path)
-    cli.add_argument("--divergence",action="store_true")
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--divergence",action="store_true")
+    mode.add_argument("--holdout",type=Path,metavar="RUNS")
     args = cli.parse_args()
-    prepare(args.out.absolute(), args.config, args.divergence)
+    prepare(args.out.absolute(), args.config, args.divergence, args.holdout)

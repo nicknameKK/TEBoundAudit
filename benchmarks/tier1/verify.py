@@ -89,10 +89,14 @@ def library(truth, cfg):
     if Path("PANEL").exists():
         excluded = load("prep/primary_id_exclusions.json")
         check(all({r[k] for r in excluded}.isdisjoint(r[k] for r in chosen)
-                  for k in ("gene_id", "host_gene_id")), "primary-panel reuse")
+                  for k in ("gene_id", "host_gene_id", "id", "host_id")), "prior-panel reuse")
         check(sum(.80 <= t["aa_identity"] < .85 for t in chosen) == 5 and
               sum(.85 <= t["aa_identity"] < .90 for t in chosen) == 5, "sensitivity strata")
-        REPORT["panel"] = "additional_divergence"
+        REPORT["panel"] = Path("PANEL").read_text().strip()
+        if REPORT["panel"] == "phase15_holdout":
+            cohorts = Counter(r["source"] for r in excluded)
+            check(cohorts == {"p1.mdARXBWJ":20,"p1.SIJ0CltD":10}, "incomplete exclusions")
+            REPORT["excluded_pairs"] = cohorts
     identities = []
     strings = set(clean.values())
     for t in chosen:
@@ -121,7 +125,12 @@ def library(truth, cfg):
 
 def projections(ids, truth, cfg):
     params = load("project/PARAMETERS.json")
-    commands = params["commands"]
+    log = Path("project/project_commands.jsonl")
+    check(params["commands_sha256"] == sha(log), "command stream digest")
+    records = [json.loads(line) for line in log.read_text().splitlines()]
+    check(all(r["event_id"] == Path(r["argv"][-2]).stem for r in records if r["event_id"]),
+          "command stream event mismatch")
+    commands = [r["argv"] for r in records]
     options = []
     for flag, field in zip("tTjepGN", ("threads", "genetic_code", "splice_model", "extension_bp", "p", "G", "N")):
         options.extend(["-"+flag, str(cfg[field])])

@@ -27,7 +27,8 @@ def domain_pass(m, c):
     return m["domain_aa"] >= c["min_domain_aa"] or m["domain_fraction"] >= c["min_domain_fraction"]
 
 
-def decide(obj, cfg):
+def _decide_context(obj, cfg):
+    """Apply the frozen rules to one transcript from each gene."""
     f, ms = obj["f"],obj["models"]
     c, s, h, r = (cfg[k] for k in ("overlap","split","homology","recovery"))
     flags = []
@@ -50,7 +51,7 @@ def decide(obj, cfg):
     if veto:
         flags.append("transcript_veto")
     def emit(label, reason=None, tag=None, draft=None):
-        return dict(label=label,reason_code=reason,mechanism_tag=tag,protected=bool(dom or veto or any(supported)),
+        return dict(label=label,reason_code=reason,mechanism_tag=tag,protected=bool(dom or weak or veto or any(supported)),
                     evidence_flags=flags,fix_id=None),draft
     def abstain(reason):
         return emit(ABSTAIN,reason)
@@ -61,8 +62,8 @@ def decide(obj, cfg):
     if any(m["conflict"] for m in ms):
         return abstain("homology_transcript_conflict")
     if any(supported):
-        if not all(supported) or len(f["gene_ids"])>1:
-            return abstain("isoform_conflict")
+        if len(f["gene_ids"])>1:
+            return abstain("ambiguous_paralog_or_tandem_split")
         return emit(TRUE,tag="supported_coding_exon")
     if dom:
         return abstain("te_domestication_conflict")
@@ -74,8 +75,6 @@ def decide(obj, cfg):
         return abstain("repeat_class_unresolved")
     if f["projection_status"] != "complete":
         return abstain("projection_unresolved")
-    if len(ms) > len(f["gene_ids"]) and len({str(m["cds"]) for m in ms})>1:
-        return abstain("isoform_conflict")
     intact = all(m["strong"] and m["agrees"] and m["canonical"] and m["orf"]["complete"]
                  and m["projected_ok"] and not m["suspects"] for m in ms)
     if len(f["gene_ids"]) > 1:
@@ -136,6 +135,89 @@ def decide(obj, cfg):
     return abstain("insufficient_evidence")
 
 
+def contexts(obj, cfg):
+    """Yield one decision input per simultaneous choice of member transcripts."""
+    if not obj.get("alternatives"):
+        if len(obj["models"]) == len(obj["f"]["gene_ids"]):
+            yield obj
+            return
+        # An old single-gene evidence file contains enough per-model data to
+        # replay the decisions. Old clusters lack per-isoform bridge metrics.
+        if len(obj["f"]["gene_ids"]) > 1:
+            raise ValueError("Run audit-evidence again for multi-isoform clusters")
+        for m in obj["models"]:
+            f = dict(obj["f"])
+            h = m.get("best")
+            if h:
+                f["union_query_coverage"] = length(h["query"])/h["L"]
+            f["intron_te_bp"] = m.get("intron_bp",f.get("intron_te_bp",[]))
+            competing = (m.get("margin") is not None and
+                         m["margin"] < cfg["homology"]["min_score_margin_fraction"])
+            yield dict(obj, models=[m], f=f, competing=m.get("competing",competing),
+                       any_host=m.get("any_host",obj.get("any_host",bool(h))))
+        return
+    by_tid = {m["tid"]:m for m in obj["models"]}
+    for group in [obj,*obj["alternatives"]]:
+        members = [by_tid[tid] for tid in group["member_tids"]]
+        if [m["gid"] for m in members] != obj["f"]["gene_ids"]:
+            raise ValueError("Transcript context disagrees with event members")
+        f = {**obj["f"], **group["f"]}
+        f["intron_te_bp"] = [bp for m in members for bp in m["intron_bp"]]
+        yield {**obj, **group, "f": f, "models": members}
+
+
+def decide(obj, cfg, transcript_rows=None):
+    """Aggregate top-level labels. No vote can override a protected isoform."""
+    decisions, drafts = [], []
+    for index, unit in enumerate(contexts(obj,cfg)):
+        res, draft = _decide_context(unit,cfg)
+        decisions.append(res)
+        drafts.append(draft)
+        if transcript_rows is not None:
+            members = [m["tid"] for m in unit["models"]]
+            for m in unit["models"]:
+                h = m.get("best")
+                transcript_rows.append(dict(
+                    event_id=unit["f"]["event_id"], gene_id=m["gid"], transcript_id=m["tid"],
+                    context_index=index, member_transcripts=members, representative_context=index==0,
+                    best_hit=h["hit_id"] if h else None, best_hit_order=m.get("hit_order"),
+                    projection_ids=unit["f"]["projection_ids"], bridge_ok=unit["bridge_ok"],
+                    distinct=unit["distinct"], rival_pair=unit["rival_pair"], tandem=unit["tandem"],
+                    projection_status=unit["f"]["projection_status"],
+                    query_segments0=unit["f"]["query_segments0"], any_host=unit["any_host"],
+                    competing=unit["competing"], **res,
+                    draft_hit=draft["hit_id"] if draft else None))
+    if len(decisions) == 1:
+        return decisions[0],drafts[0]
+
+    aggregate = decisions[0].copy()
+    aggregate["protected"] = any(d["protected"] for d in decisions)
+    aggregate["evidence_flags"] = sorted({v for d in decisions for v in d["evidence_flags"]})
+    labels = {d["label"] for d in decisions}
+    if len(labels - {ABSTAIN}) > 1:
+        aggregate.update(label=ABSTAIN, reason_code="isoform_conflict", mechanism_tag=None)
+        return aggregate,None
+    if ABSTAIN in labels:
+        # Missing evidence is not a competing boundary. Keep the specific veto.
+        aggregate.update(label=ABSTAIN, mechanism_tag=None)
+        # Different causes of abstention are compatible. Keep them all in the
+        # transcript table and use the existing safety priorities for display.
+        priority = ("assembly_n_gap_in_locus", "te_domestication_conflict",
+                    "homology_transcript_conflict", "weak_positive", "projection_unresolved",
+                    "te_exon_lacks_transcript_evidence", "ambiguous_paralog_or_tandem_split",
+                    "multiple_artifact_hypotheses", "gray_zone_overlap_or_coverage",
+                    "repeat_class_unresolved", "insufficient_evidence")
+        reasons = {d["reason_code"] for d in decisions}
+        aggregate["reason_code"] = next(r for r in priority if r in reasons)
+        return aggregate,None
+    if len({d["mechanism_tag"] for d in decisions}) > 1:
+        aggregate["mechanism_tag"] = None
+    if (aggregate["protected"] or not all(drafts) or
+            any(d["cds"] != drafts[0]["cds"] for d in drafts[1:])):
+        return aggregate,None
+    return aggregate,drafts[0]
+
+
 def write_draft(f,hit,out):
     prefix = "review_"+f["event_id"]
     start,end = hit["cds"][0][0]+1,hit["cds"][-1][1]
@@ -156,13 +238,13 @@ def triage(args,st):
     data = st.previous(args.evidence,"evidence.json")
     fields = [r["field"] for r in readtsv(DATA/"docs/AUDIT_SCHEMA.tsv")]
     st.record(DATA/"docs/AUDIT_SCHEMA.tsv")
-    output, trace = [], []
+    output, trace, transcripts = [], [], []
     path = st.out/"proposed_fixes.gff3"
     with path.open("x") as out:
         print("##gff-version 3",file=out)
         for obj in data:
             f = obj["f"]
-            res,draft = decide(obj,st.cfg)
+            res,draft = decide(obj,st.cfg,transcripts)
             fix = st.cfg["fixes"]
             if (draft and res["label"] in fix["labels"] and not res["protected"] and not obj["competing"]
                     and draft["complete"] and not draft["ptc"] and not draft["fs"]
@@ -171,9 +253,12 @@ def triage(args,st):
                 res["fix_id"] = write_draft(f,draft,out)
             row = dict(**f,**res,trace_id=f["event_id"],config_sha256=st.hash)
             trace.append(dict(event_id=f["event_id"],**res,bridge_ok=obj["bridge_ok"],distinct=obj["distinct"],
+                              representative_tids=obj.get("member_tids",f["transcript_ids"]),
+                              context_count=1+len(obj.get("alternatives",[])),
                               rival_pair=obj["rival_pair"],models=[{k:v for k,v in m.items() if k not in ("best","cds")} for m in obj["models"]]))
             output.append({k:row[k] for k in fields})
     path.chmod(int(st.cfg["fixes"]["file_mode"],8))
     table(st.out/"audit.tsv",output,fields)
     dump(st.out/"audit.json",output)
     table(st.out/"decision_trace.tsv",trace)
+    table(st.out/"transcript_decisions.tsv",transcripts)

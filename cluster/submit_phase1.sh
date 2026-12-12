@@ -11,6 +11,8 @@ git archive HEAD | tar -x -C "$run"
 git rev-parse HEAD > "$run/REVISION"
 if [[ "${1:-}" == --divergence ]]; then
     printf 'additional_divergence\n' > "$run/PANEL"
+elif [[ "${1:-}" == --holdout ]]; then
+    printf 'phase15_holdout\n' > "$run/PANEL"
 elif [[ $# -eq 1 ]]; then
     [[ "$1" =~ ^p1\.[A-Za-z0-9]+$ && "$(cat "$root/runs/$1/EXIT_CODE")" == 0 ]]
     printf '%s\n' "$1" > "$run/FIRST_RUN"
