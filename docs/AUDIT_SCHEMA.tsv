@@ -63,3 +63,4 @@ evidence_flags	array	全部触发条件、冲突与警示
 fix_id	string	存在唯一只读建议时的草案ID
 trace_id	string	逐事件完整判定记录键
 config_sha256	string	对应运行的冻结配置摘要
+domain_aa	array	各模型可信 TE 编码域的去重氨基酸并集长度

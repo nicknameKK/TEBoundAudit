@@ -1,6 +1,6 @@
-# TEBoundAudit | proposals only. No production or benchmark run is authorized by this file.
-schema = "0.1-draft"
-status = "PENDING_REVIEW"
+# TEBoundAudit | Phase 1 frozen thresholds.
+schema = "0.1.0"
+status = "PHASE1_FROZEN"
 
 [phase0]
 version_timeout_s = 10
@@ -32,17 +32,17 @@ merge_by_union = true
 
 [miniprot]
 version = "0.18-r281"
-p = 0.70
+p = 0.50
 G = 50000
 gff = true
 N = 30
 outn = 30
-outs = 0.70
+outs = 0.50
 outc = 0.10
 threads = 12
 genetic_code = 1
 splice_model = 1
-extension_bp = 10000
+extension_bp = 20000
 isolate_event_windows = true
 unmapped_queries = true
 
@@ -60,12 +60,12 @@ reject_self_reference = true
 
 [split]
 min_union_query_fraction = 0.80
-min_gain_fraction = 0.20
+min_gain_fraction = 0.15
 gray_gain_floor = 0.10
 min_segment_query_fraction = 0.15
 max_shorter_segment_overlap = 0.15
 max_intersegment_query_gap = 0.10
-max_uncovered_end_fraction = 0.10
+max_uncovered_end_fraction = 0.15
 min_tandem_overlap = 0.80
 require_single_alignment = true
 
@@ -76,7 +76,8 @@ terminal_extension_bp = 60
 pure_gray_floor = 0.50
 pure_cds_fraction = 0.80
 max_host_coverage_of_suspect = 0.10
-min_domain_fraction = 0.50
+min_domain_fraction = 0.25
+min_domain_aa = 100
 domain_i_evalue_max = 1e-5
 require_domain_for_pure = true
 require_successful_host_search = true
@@ -85,7 +86,7 @@ require_successful_host_search = true
 min_added_aa = 20
 min_gain_fraction = 0.10
 gray_gain_floor = 0.05
-max_te_distance_bp = 100
+max_te_distance_bp = 500
 min_recovered_query_fraction = 0.80
 require_complete_orf = true
 require_canonical_splice = true
@@ -94,7 +95,9 @@ require_canonical_splice = true
 canonical = ["GT-AG"]
 min_unique_host_reads = 5
 min_unique_reads_per_junction = 3
-min_full_length_molecules = 1
+min_full_length_molecules = 2
+require_non_te_host_anchor = true
+weak_positive_veto = true
 min_anchor_bp = 10
 min_bam_mapq = 20
 min_host_full_length_negative = 2
