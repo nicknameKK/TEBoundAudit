@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_p2_check
+#BSUB -n 2
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+set -eo pipefail
+umask 027
+cd -- "${LS_SUBCWD:?}"
+source "$HOME/anaconda3/etc/profile.d/conda.sh"
+conda activate "$HOME/anaconda3/envs/liftoff_lb"
+set -u
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUTF8=1
+[[ "$LSB_DJOB_NUMPROC" == 2 && "$(cat PILOT)" =~ ^p2\.[A-Za-z0-9]+$ ]]
+python chr_direct_check.py "../$(cat PILOT)" > run.log
+find . -type f ! -path ./SHA256SUMS.txt ! -path "./$LSB_JOBID.out" ! -path "./$LSB_JOBID.err" -print0 |
+    LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+sha256sum --quiet -c SHA256SUMS.txt
+name=$(basename "$PWD")
+(cd .. && tar --exclude="$name/$LSB_JOBID.out" --exclude="$name/$LSB_JOBID.err" -czf "$name.tar.gz" "$name" &&
+ sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
