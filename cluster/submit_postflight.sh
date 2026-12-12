@@ -7,7 +7,7 @@ cd "$root"
 [[ "$1" =~ ^p2\.[A-Za-z0-9]+$ && -f "runs/$1/JOBS.tsv" && -z "$(git status --porcelain)" ]]
 run=$root/runs/$1
 mkdir "$run/post"
-git archive HEAD cluster/qualify_assets.py cluster/chr_review.py cluster/finish_chr.py cluster/postflight.lsf |
+git archive HEAD cluster/chr_direct_check.py cluster/qualify_assets.py cluster/chr_review.py cluster/finish_chr.py cluster/postflight.lsf |
     tar -x --strip-components=1 -C "$run/post"
 git rev-parse HEAD > "$run/post/REVISION"
 cd "$run"

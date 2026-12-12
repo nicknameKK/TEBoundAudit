@@ -486,7 +486,8 @@ def describe(r):
 
 def markdown(out, summary, labels, reasons, examples, disputed):
     s = summary
-    lines = ["# NAU-RG Chr1 边界审计复核", "",
+    seq = Path("SEQID").read_text().strip()
+    lines = [f"# NAU-RG {seq} 边界审计复核", "",
              f"共 {s['events']} 个审计事件，覆盖 {s['covered_genes']} 个不重复基因。"
              f"其中单基因事件 {s['single']} 个，多基因事件 {s['multi']} 个。"
              f"弃权 {s['abstentions']} 个，占 {pct(s['abstentions'],s['events'])}。", "",
@@ -503,13 +504,14 @@ def markdown(out, summary, labels, reasons, examples, disputed):
               f"- 保护事件 {s['protected']} 个，草案 {s['drafts']} 项。保护事件中出现吞并或纯 TE 判定的有 "
               f"{s['protected_purges']} 个，涉及草案的有 {s['protected_drafts']} 个。"
               f"共有 {s['risk_events']} 个事件需核对规则或数据一致性。",
-              f"- 纯 TE 候选中 {s['pure_reconfirmed']}/{s['labels'][PURE]} 个同时通过 CDS 重叠、域并集与同源检索三项复算。"
+              f"- 纯 TE 候选共有 {s['labels'][PURE]} 个，其中 {s['pure_reconfirmed']} 个同时通过 CDS 重叠、域并集与同源检索三项复算。"
               f"其中仅见辅助或非典型域标记的有 {s['pure_atypical_only']} 个。"
               "另列去掉非典型域后不再达标的候选，辅助域包括 CHD、HEL1、HEL2。域敏感性分析不改动原标签。",
-              f"- 裂分候选中 {s['split_geometry_pass']}/{s['labels'][SPLIT]} 个通过单条投影与 N→C 区间复算。"
+              f"- 裂分候选共有 {s['labels'][SPLIT]} 个，其中 {s['split_geometry_pass']} 个通过单条投影与 N→C 区间复算。"
               f"检测到独立投影重叠竞争的裂分候选有 {s['split_with_competitors']} 个。"
               f"串联完整标签共 {s['tandem_calls']} 个。"
               f"两成员均有完整模型及同一参考的强重叠独立投影、但仍弃权的双基因事件有 {s['strong_tandem_abstentions']} 个。",
+              "- 归档后请查看 direct/draft_review.tsv。HOLD_TE_OVERLAP 表示草案新增了明确 TE 编码碱基，应暂缓采用。",
               "- 复核以原始扫描坐标、已接受的 HMM 名单与 HMMER 对齐区间、分片窗口和投影氨基酸区间为准。"
               "对同一查询只计算区间并集，分段顺序按转录方向。未重跑比对或证明直系同源关系。",
               "", "## 弃权原因", "", "| 原因 | 事件 | 占弃权 | 单基因 | 多基因 |", "|---|---:|---:|---:|---:|"]

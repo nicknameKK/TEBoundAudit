@@ -137,7 +137,46 @@ def check(root):
                     gap_te_in_intron_bp=sum(te[max(l,a):min(b,v)].count(1) for l,v in gap for a,b in introns),
                     cds0=h["cds"],hit_id=h["hit_id"]))
     write("placements.tsv",sorted(alternatives,key=lambda r:(r["genes"],not r["selected"],-r["score"])))
-    stats=dict(job=os.environ["LSB_JOBID"],argv=sys.argv,started=start,ended=time.time(),seqid=seq,
+    # Independently read the published review-only GFF. Projected CDS may
+    # introduce repeat sequence even when all original models have zero TE.
+    fixes, parts = {}, defaultdict(list)
+    with source(root/"result/proposed_fixes.gff3").open() as f:
+        for line in f:
+            if line.startswith("#") or not line.strip():
+                continue
+            c=line.rstrip().split("\t")
+            a=dict(s.split("=",1) for s in c[8].split(";") if "=" in s)
+            if c[2]=="gene":
+                fixes[a["ID"]]=a["event_id"]
+            if c[2]=="CDS":
+                parts[a["Parent"]].append((int(c[3])-1,int(c[4])))
+    warns=[]
+    for fix,k in fixes.items():
+        r=audits[k]
+        members=json.loads(r["transcript_ids"])
+        old={x for tid in members for a,b in blocks[tid] for x in range(a,b)}
+        cds=parts[fix+".t"]
+        new={x for a,b in cds for x in range(a,b)}
+        chosen=[h for h in alternatives if h["event_id"]==k and h["selected"]]
+        if (not new or len(chosen)!=1 or chosen[0]["cds0"]!=sorted([a,b] for a,b in cds)):
+            raise ValueError("Draft not supported by selected projection "+k)
+        hit=chosen[0]
+        new_te=sorted(x for x in new-old if masks["confirmed"][x])
+        intervals=[]
+        for x in new_te:
+            if intervals and x==intervals[-1][1]:
+                intervals[-1][1]+=1
+            else:
+                intervals.append([x,x+1])
+        warns.append(dict(event_id=k,genes=hit["genes"],label=r["label"],host=hit["ref"],
+                          old_cds_bp=len(old),draft_cds_bp=len(new),added_bp=len(new-old),
+                          lost_bp=len(old-new),added_te_bp=len(new_te),added_te_intervals0=intervals,
+                          between_models_te_bp=sum(json.loads(r["intervening_te_bp"])),
+                          between_te_in_intron_bp=hit["gap_te_in_intron_bp"],
+                          transcript_state=r["transcript_state"],review="HOLD_TE_OVERLAP" if new_te else "REVIEW_ONLY"))
+    write("draft_review.tsv",warns)
+    stats=dict(drafts=len(warns),drafts_adding_te=sum(r["added_te_bp"]>0 for r in warns),
+        job=os.environ["LSB_JOBID"],argv=sys.argv,started=start,ended=time.time(),seqid=seq,
         length=length,bases={k:m.count(1) for k,m in masks.items()},models=len(rows),max_cds_te=rows[0]["te_fraction"],
         overlap_models=sum(r["te_bp"]>0 for r in rows),ge50=sum(r["te_fraction"]>=.5 for r in rows),
         ge80=sum(r["te_fraction"]>=.8 for r in rows),discrepancies=sum(not r["match"] for r in rows),
