@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_p3proof
+#BSUB -n 2
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+set -eo pipefail
+umask 027
+cd "${LS_SUBCWD:?}"
+source "$HOME/anaconda3/etc/profile.d/conda.sh"
+conda activate "$HOME/anaconda3/envs/liftoff_lb"
+set -u
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src:$PWD" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+
+sha256sum --quiet -c config/A6_FREEZE.sha256 FROZEN.sha256
+# Packaging only. Never start EDTA or a downstream analysis here.
+read -r sourcejob jid < SMOKE_JOB
+s=/gss1/home/radishlab6014/workstation/TEBoundAudit/runs/"$sourcejob"
+(cd "$s/review"; sha256sum --quiet -c SHA256SUMS.txt)
+cmp "$s/FROZEN.sha256" FROZEN.sha256
+mkdir -p review/resources
+cp -p "$s/$jid".{out,err} review/resources/
+cp -p cluster/p3a_evidence.lsf SMOKE_JOB review/resources/
+cp -p REVISION review/resources/SEAL_REVISION
+cp -p "$s/ARCHIVE.sha256" review/resources/CLUSTER_ARCHIVE.sha256
+cp -p "$s/review/SHA256SUMS.txt" review/resources/CLUSTER_MANIFEST.sha256
+python - <<'PY'
+from pathlib import Path
+from shutil import copy2
+from hashlib import file_digest
+import os
+import re
+import json
+import csv
+from collections import Counter
+
+source=Path("/gss1/home/radishlab6014/workstation/TEBoundAudit/runs")/Path("SMOKE_JOB").read_text().split()[0]
+d=Path("review")
+def digest(p):
+    with p.open("rb") as stream:
+        return file_digest(stream,"sha256").hexdigest()
+for line in (source/"review/SHA256SUMS.txt").read_text().splitlines():
+    h,n=line.split("  ",1)
+    old=source/"review"/n
+    rel=old.relative_to(source/"review")
+    if old.is_symlink() or ".." in rel.parts or rel.is_absolute():
+        raise ValueError(str(old))
+    dst=d/("HOST_JOB.txt" if rel.as_posix()=="HOST" else rel)
+    dst.parent.mkdir(parents=True,exist_ok=True)
+    copy2(old,dst)
+    if digest(dst)!=h:
+        raise ValueError(str(dst))
+# Retain only small diagnostic logs. Do not follow links to reference assets.
+budget=12<<20
+selected=[]
+for f in sorted((source/"smoke").rglob("*")):
+    if (f.is_symlink() or not f.is_file() or not f.resolve().is_relative_to(source/"smoke")
+        or not re.search(r"(?:log|err|stderr|stdout|\.screen)$",f.name,re.I)):
+        continue
+    n=f.stat().st_size
+    if not n or n>min(2<<20,budget):
+        continue
+    rel=f.relative_to(source/"smoke")
+    dest=d/"child_logs"/rel
+    if any(part.startswith(".") for part in rel.parts) or len(str(dest))>155 or re.search(r'[<>:"|?*]',str(dest)):
+        continue
+    dest.parent.mkdir(exist_ok=True,parents=True)
+    copy2(f,dest)
+    selected.append(str(rel))
+    budget-=n
+paths={}
+for f in d.rglob("*"):
+    key=str(f).casefold()
+    if key in paths:
+        raise ValueError((str(f),paths[key]))
+    paths[key]=str(f)
+print("case-safe tree",len(paths),"diagnostic logs",len(selected))
+PY
+(cd review/host; sha256sum --quiet -c SHA256SUMS.txt)
+(cd review; find . -type f ! -path ./SHA256SUMS.txt -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS.txt; sha256sum --quiet -c SHA256SUMS.txt; wc -l SHA256SUMS.txt)
+name=$(basename "$PWD")
+tar -czf "$name.tar.gz" review
+sha256sum "$name.tar.gz" | tee ARCHIVE.sha256
+cat review/STATUS.tsv

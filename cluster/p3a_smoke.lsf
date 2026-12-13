@@ -27,7 +27,8 @@ finish_p3_smoke() {
     trap - EXIT
     set -eo pipefail
     printf 'step\treturn_code\tjob\thost\n%s\t%s\t%s\t%s\n' "$step" "$rc" "$LSB_JOBID" "$(hostname)" > review/STATUS.tsv
-    cp -p REVISION INFERENCE_REVISION FROZEN.sha256 HOST review/
+    cp -p REVISION INFERENCE_REVISION FROZEN.sha256 review/
+    cp -p HOST review/HOST_JOB.txt
     cp -p cluster/{p3a_host.py,p3a_host.lsf,p3a_reference.py,p3a_smoke.lsf,p3a_edta_run.py,p3a_edta_check.py} review/source/cluster/
     cp -rp src benchmarks config review/source/
     cp -p cluster/chr_domains.py review/source/cluster/

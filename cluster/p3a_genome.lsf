@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_p3edta
+#BSUB -n 16
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+set -eo pipefail
+umask 027
+cd "${LS_SUBCWD:?}"
+source "$HOME/anaconda3/etc/profile.d/conda.sh"
+conda activate "$HOME/anaconda3/envs/liftoff_lb"
+set -u
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src:$PWD" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+
+sha256sum --quiet -c config/A6_FREEZE.sha256 FROZEN.sha256
+[[ "$LSB_DJOB_NUMPROC" == 16 ]]
+s=/gss1/home/radishlab6014/workstation/TEBoundAudit/runs/"$(cat PRECHECK)"
+cmp FROZEN.sha256 "$s/FROZEN.sha256"
+(cd "$s"; sha256sum --quiet -c PASS.sha256; cd review; sha256sum --quiet -c SHA256SUMS.txt)
+(cd "$s/reference"; sha256sum --quiet -c ../review/reference/FASTA.sha256)
+cmp cluster/p3a_edta_run.py "$s/cluster/p3a_edta_run.py"
+cmp cluster/p3a_edta_check.py "$s/cluster/p3a_edta_check.py"
+sha256sum --quiet -c "$s/review/smoke/EDTA.sha256"
+grep -q '^passed[[:space:]]0[[:space:]]' "$s/review/STATUS.tsv"
+mkdir -p genome review/genome
+cp "$s/reference/Col-0.fa" genome/
+echo '1b2b999431bdca667b3181c15dcbdc6b38b64001da07eec8149b674a28848754  genome/Col-0.fa' | sha256sum --quiet -c -
+runner="$CONDA_PREFIX/bin/python"
+prefix=/gss1/App_dir/anaconda3/envs/EDTA
+(
+    set +u
+    unset PYTHONPATH
+    conda activate "$prefix" >review/genome/activation.log 2>&1
+    [[ "$CONDA_PREFIX" == "$prefix" ]]
+    exec "$runner" -I -u cluster/p3a_edta_run.py genome
+) >review/genome/driver.log 2>&1
+cp review/genome/TEanno.gff3 Col-0.EDTA.TEanno.gff3
+python -u cluster/p3a_edta_check.py genome/Col-0.fa Col-0.EDTA.TEanno.gff3 review/genome_qc > review/genome_qc.log 2>&1
+(cd review/genome_qc; sha256sum --quiet -c SHA256SUMS.txt)
+sha256sum genome/Col-0.fa Col-0.EDTA.TEanno.gff3 review/genome_qc/SHA256SUMS.txt > PASS.sha256
