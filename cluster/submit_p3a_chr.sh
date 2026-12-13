@@ -14,10 +14,23 @@ cd "$run"
 sha256sum src/teboundaudit/*.py config/defaults.toml benchmarks/tier1/prepare.py cluster/chr_domains.py docs/AUDIT_SCHEMA.tsv > FROZEN.sha256
 echo "run_dir=$PWD"
 [[ "$1" =~ ^p3edta\.[A-Za-z0-9]+$ && "$2" =~ ^p3host\.[A-Za-z0-9]+$ ]]
-[[ -s "$root/runs/$1/PASS.sha256" && -s "$root/runs/$2/PASS.sha256" ]]
+[[ -s "$root/runs/$2/PASS.sha256" ]]
 pilot=${3:-NONE}
+after=${4:-}
 if [[ "$pilot" != NONE ]]; then
-    [[ "$pilot" =~ ^p3chr\.[A-Za-z0-9]+$ && -s "$root/runs/$pilot/PILOT_PASS.sha256" ]]
+    [[ "$pilot" =~ ^p3chr\.[A-Za-z0-9]+$ && -s "$root/runs/$pilot/SOURCES" ]]
+    label=p3a_Chr4_all
+else
+    label=p3a_Chr4_trial
 fi
 printf '%s %s %s\n' "$1" "$2" "$pilot" > SOURCES
-bsub < cluster/p3a_chr.lsf
+if [[ -n "$after" ]]; then
+    [[ "$after" =~ ^[0-9]+$ ]]
+    # ended releases reservations even on upstream failure. The compute job
+    # checks signed-off stage outputs before starting any biological work.
+    bsub -J "$label" -w "ended($after)" < cluster/p3a_chr.lsf
+else
+    [[ -s "$root/runs/$1/PASS.sha256" ]]
+    [[ "$pilot" == NONE || -s "$root/runs/$pilot/PILOT_PASS.sha256" ]]
+    bsub -J "$label" < cluster/p3a_chr.lsf
+fi

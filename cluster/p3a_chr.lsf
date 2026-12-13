@@ -28,7 +28,10 @@ mp="$HOME/BrassiTrace/tools/miniprot-0.18/miniprot"
 export PYTHONHASHSEED=0
 cmp FROZEN.sha256 "$edta/FROZEN.sha256"
 cmp FROZEN.sha256 "$source_run/FROZEN.sha256"
-[[ -s "$edta/PASS.sha256" ]]
+if [[ ! -s "$edta/PASS.sha256" || ( "$pilot" != NONE && ! -s "$base/$pilot/PILOT_PASS.sha256" ) ]]; then
+    echo "Upstream gate did not pass. No chromosome analysis started." >&2
+    exit 2
+fi
 (cd "$edta"; sha256sum --quiet -c PASS.sha256; cd review/genome_qc; sha256sum --quiet -c SHA256SUMS.txt)
 (cd "$source_run"; sha256sum --quiet -c PASS.sha256; cd host; sha256sum --quiet -c SHA256SUMS.txt)
 python - "$edta/review/genome_qc" <<'PY'

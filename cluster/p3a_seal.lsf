@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_p3seal
+#BSUB -n 2
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+set -eo pipefail
+umask 027
+cd "${LS_SUBCWD:?}"
+source "$HOME/anaconda3/etc/profile.d/conda.sh"
+conda activate "$HOME/anaconda3/envs/liftoff_lb"
+set -u
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src:$PWD" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+
+sha256sum --quiet -c config/A6_FREEZE.sha256 FROZEN.sha256
+home=/gss1/home/radishlab6014/workstation/TEBoundAudit/runs
+read -r p f jidp jidf < RUN_IDS
+read -r e h prior < "$home/$f/SOURCES"
+[[ "$prior" == "$p" && "$e" == "p3edta.Z2HJ8QiP" && "$h" == "p3host.cfsv8CkM" ]]
+for job in "$p" "$f" "$e" "$h"; do cmp FROZEN.sha256 "$home/$job/FROZEN.sha256"; done
+python -u cluster/p3a_portable.py "$home/$p" "$home/$f" "$home/$e" review > collect.log 2>&1 || { tail -n 16 collect.log; exit 1; }
+mkdir -p review/{cluster,docs,logs}
+cp -rp src config tests benchmarks review/
+cp -p cluster/p3a_* cluster/submit_p3a_* cluster/chr_domains.py review/cluster/
+cp -p docs/AUDIT_SCHEMA.tsv docs/PHASE3A_RESULTS.md review/docs/
+cp -p docs/PHASE3A_RESULTS.md review/REPORT.md
+cp -p REVISION review/SEAL_REVISION
+cp -p RUN_IDS FROZEN.sha256 review/
+for j in "$p/$jidp" "$f/$jidf" "$e/488839" "$h/488831" "p3smoke.U9sHwCFu/488832"; do
+    cp -p "$home/$j".{out,err} review/logs/
+done
+cp -rp "$home/$p/logs" review/pilot/
+cp -rp "$home/$f/logs" review/chr4/
+cp -p "$home/$p/cluster/p3a_chr.lsf" review/pilot/
+cp -p "$home/$f/cluster/p3a_chr.lsf" review/chr4/
+cp -p "$home/$e/cluster/p3a_genome.lsf" review/edta/
+proof="$home/p3proof.MdUEGm83"
+(cd "$proof"; echo '34333012f8420309bd615b0943b65ca892e3592727e46b1555970f3b6905bc0c  p3proof.MdUEGm83.tar.gz' | sha256sum --quiet -c -; cd review; sha256sum --quiet -c SHA256SUMS.txt)
+cp -rp "$proof/review" review/preparation
+cp -p "$proof/ARCHIVE.sha256" review/PREPARATION_ARCHIVE.sha256
+cp -p "$proof/488840".{out,err} review/logs/
+chmod 0444 review/{pilot,chr4}/A/result/proposed_fixes.gff3
+(
+ cd review
+ python - <<'PY'
+from pathlib import Path
+seen=set()
+for p in Path(".").rglob("*"):
+    key=str(p).casefold()
+    if key in seen or p.is_symlink():
+        raise ValueError(f"nonportable name {p}")
+    seen.add(key)
+PY
+ find . -type f ! -path ./SHA256SUMS.txt -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+)
+python -u cluster/p3a_recheck.py review > RECHECK.json || { tail -c 900 RECHECK.json; exit 1; }
+name=$(basename "$PWD")
+tar -cf - review RECHECK.json | gzip -2 > "$name.tar.gz"
+sha256sum "$name.tar.gz" | tee ARCHIVE.sha256
+wc -l review/SHA256SUMS.txt
