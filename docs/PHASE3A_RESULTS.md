@@ -2,6 +2,10 @@
 
 **4,174 个编码基因全部唯一归属，1,605 个正式事件中有 49 个受显式保护，而朴素 10% 规则会将这 49 个全部标记为拟清除。** 仅有 1 个纯 TE 候选和 1 个裂分候选，两者均有需要人工核查的反向证据。唯一导出的草案为 `REVIEW_ONLY`，原始基因注释未改写。以下路径以精简证据包的 `review/` 为根。
 
+[精简证据包](../runs/p3release.aYveJbUp/p3release.aYveJbUp.tar.gz) 共 116,285,153 字节，SHA-256 为 `0ad5b2611875e0917c682777cc0df0eb54e510896fa57f98f4da55f70107a3a2`。封装快照 `faa2331`，LSF 作业 488976。[包外摘要](../runs/p3release.aYveJbUp/ARCHIVE.sha256)、[包内清单](../runs/p3release.aYveJbUp/review/SHA256SUMS.txt)和[独立复算结果](../runs/p3release.aYveJbUp/RECHECK.json)均已回传，集群及本地核验 507/507。此归档索引在封装后补入，仅见于包外文档。
+
+可直接查阅[正式原表](../runs/p3release.aYveJbUp/review/chr4/A/result/audit.tsv)、[候选及保护清单](../runs/p3release.aYveJbUp/review/details/focus.tsv)、[逐事件基线](../runs/p3release.aYveJbUp/review/chr4/topics/coordinate_baseline.tsv)、[EDTA 原始轨道](../runs/p3release.aYveJbUp/review/edta/Col-0.EDTA.TEanno.gff3)和[跨属查询库](../runs/p3release.aYveJbUp/review/preparation/host/clean_host_naurg.faa)。
+
 ## Chr4 编码基因归属
 
 原 GFF3 中 Chr4 有 4,180 条 `gene` 特征。其中 6 条为 `nontranslating_CDS`，在总表归入 `no_coding_transcript`，不计入 4,174 个 `protein_coding` 基因。按照原件逐一比对 ID、染色体、链与坐标，共 4,174/4,174 个编码基因唯一归属，零重复、零遗漏。
