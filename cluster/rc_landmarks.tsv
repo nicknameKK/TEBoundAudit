@@ -1,0 +1,23 @@
+symbol	locus	family	aliases	accession	source	alias_source	external_note
+FAR1	AT4G15090	FRS	FAR-RED IMPAIRED RESPONSE 1|DL3590W|FCAALL.134	.	https://academic.oup.com/plphys/article/199/2/kiaf475/8268018	https://www.ncbi.nlm.nih.gov/gene/827173	.
+FHY3	AT3G22170	FRS	CPD45|CHLOROPLAST DIVISION MUTANT 45|FAR-RED ELONGATED HYPOCOTYLS 3|FAR-RED ELONGATED HYPOCOTYL 3	.	https://academic.oup.com/plphys/article/199/2/kiaf475/8268018	https://www.ncbi.nlm.nih.gov/gene/821781	.
+FRS1	AT4G19990	FRS	FAR1-RELATED SEQUENCE 1|F18F4.90|F18F4_90	.	https://academic.oup.com/plphys/article/199/2/kiaf475/8268018	https://www.ncbi.nlm.nih.gov/gene/827744	.
+FRS2	AT2G32250	FRS	FAR1-RELATED SEQUENCE 2|T32F6.23|T32F6_23	.	https://academic.oup.com/plphys/article/199/2/kiaf475/8268018	https://www.ncbi.nlm.nih.gov/gene/817785	.
+FRS3	AT2G27110	FRS	FAR1-RELATED SEQUENCE 3|T20P8.16|T20P8_16	.	https://academic.oup.com/plphys/article/199/2/kiaf475/8268018	https://www.ncbi.nlm.nih.gov/gene/817253	.
+FRS4	AT1G76320	FRS	FAR1-RELATED SEQUENCE 4|F15M4.18|F15M4_18|CPD25|CHLOROPLAST DIVISION MUTANT 25	.	https://academic.oup.com/plphys/article/199/2/kiaf475/8268018	https://www.ncbi.nlm.nih.gov/gene/843965	.
+FRS5	AT4G38180	FRS	FAR1-RELATED SEQUENCE 5|F20D10.300|F20D10_300	.	https://academic.oup.com/plphys/article/199/2/kiaf475/8268018	https://www.ncbi.nlm.nih.gov/gene/829974	.
+FRS6	AT1G52520	FRS	FAR1-RELATED SEQUENCE 6|F6D8.26|F6D8_26	.	https://academic.oup.com/plphys/article/199/2/kiaf475/8268018	https://www.ncbi.nlm.nih.gov/gene/841683	.
+FRS7	AT3G06250	FRS	FAR1-RELATED SEQUENCE 7|F28L1.19|F28L1_19	.	https://academic.oup.com/plphys/article/199/2/kiaf475/8268018	https://www.ncbi.nlm.nih.gov/gene/819799	.
+FRS8	AT1G80010	FRS	FAR1-RELATED SEQUENCE 8|F18B13.10|F18B13_10	.	https://academic.oup.com/plphys/article/199/2/kiaf475/8268018	https://www.ncbi.nlm.nih.gov/gene/844341	.
+FRS9	AT4G38170	FRS	FAR1-RELATED SEQUENCE 9|F20D10.290|F20D10_290	.	https://academic.oup.com/plphys/article/199/2/kiaf475/8268018	https://www.ncbi.nlm.nih.gov/gene/829973	.
+FRS10	AT5G28530	FRS	FAR1-RELATED SEQUENCE 10|T26D3.9|T26D3_9	.	https://academic.oup.com/plphys/article/199/2/kiaf475/8268018	https://www.ncbi.nlm.nih.gov/gene/832948	.
+FRS11	AT1G10240	FRS	FAR1-RELATED SEQUENCE 11|F14N23.12|F14N23_12	.	https://academic.oup.com/plphys/article/199/2/kiaf475/8268018	https://www.ncbi.nlm.nih.gov/gene/837563	.
+FRS12	AT5G18960	FRS	FAR1-RELATED SEQUENCE 12|F17K4.210|F17K4_210	.	https://academic.oup.com/plphys/article/199/2/kiaf475/8268018	https://www.ncbi.nlm.nih.gov/gene/832014	.
+MUG1	AT3G04605	MUSTANG	At-MUG1|MUSTANG 1|F7O18.8|F7O18_8	AY074390	https://pmc.ncbi.nlm.nih.gov/articles/PMC3435246/	https://www.ncbi.nlm.nih.gov/gene/3768800	.
+MUG2	AT2G30640	MUSTANG	At-MUG2|MUSTANG 2	.	https://pmc.ncbi.nlm.nih.gov/articles/PMC3435246/	https://funplantgenes.henau.edu.cn/genes/arabidopsis_thaliana/at2g30640/	FunPlantGenes lists Araport11 transposable_element_gene. This does not establish the reason for any release mismatch.
+MUG3	AT1G06740	MUSTANG	At-MUG3|MUSTANG 3|F4H5.17|F4H5_17	AK221278	https://pmc.ncbi.nlm.nih.gov/articles/PMC3435246/	https://www.ncbi.nlm.nih.gov/gene/3766669	.
+MUG4	AT5G16505	MUSTANG	At-MUG4|MUSTANG 4	AY059842	https://pmc.ncbi.nlm.nih.gov/articles/PMC3435246/	https://funplantgenes.henau.edu.cn/genes/arabidopsis_thaliana/at5g16505/	FunPlantGenes lists Araport11 transposable_element_gene. This does not establish the reason for any release mismatch.
+MUG5	AT3G06940	MUSTANG	At-MUG5|MUSTANG 5	AF462806	https://pmc.ncbi.nlm.nih.gov/articles/PMC3435246/	https://funplantgenes.henau.edu.cn/genes/arabidopsis_thaliana/at3g06940/	FunPlantGenes lists Araport11 transposable_element_gene. This does not establish the reason for any release mismatch.
+MUG6	AT5G48965	MUSTANG	At-MUG6|MUSTANG 6	AY136382	https://pmc.ncbi.nlm.nih.gov/articles/PMC3435246/	https://pmc.ncbi.nlm.nih.gov/articles/PMC3435246/	.
+MUG7	AT3G05850	MUSTANG	At-MUG7|MUSTANG 7|F10A16.15|F10A16_15	BT008628	https://pmc.ncbi.nlm.nih.gov/articles/PMC3435246/	https://www.ncbi.nlm.nih.gov/gene/3768859	.
+MUG8	AT5G34853	MUSTANG	At-MUG8|MUSTANG 8	.	https://pmc.ncbi.nlm.nih.gov/articles/PMC3435246/	https://pmc.ncbi.nlm.nih.gov/articles/PMC5821449/	.

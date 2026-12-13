@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_rc_chr
+#BSUB -n 12
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+set -eo pipefail
+umask 027
+cd "${LS_SUBCWD:?}"
+source "$HOME/anaconda3/etc/profile.d/conda.sh"
+conda activate "$HOME/anaconda3/envs/liftoff_lb"
+set -u
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src:$PWD" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+
+sha256sum --quiet -c config/*FREEZE.sha256 FROZEN.sha256
+
+[[ "$LSB_DJOB_NUMPROC" == 12 ]]
+base=/gss1/home/radishlab6014/workstation/TEBoundAudit/runs
+run="$PWD"
+mapfile -t ids < RUN_IDS
+seq="${ids[0]}"
+gate="$base/${ids[1]}"
+nau="$base/${ids[2]}"
+[[ "$seq" =~ ^[1-5]$ ]]
+for prev in "$gate" "$nau"; do
+    cmp FROZEN.sha256 "$prev/FROZEN.sha256"
+    (cd "$prev"; sha256sum --quiet -c PASS.sha256)
+done
+(cd "$gate/genome_qc"; sha256sum --quiet -c SHA256SUMS.txt)
+(cd "$nau/nau"; sha256sum --quiet -c SHA256SUMS.txt)
+edta="$base/p3edta.Z2HJ8QiP"
+source_run="$base/p3host.cfsv8CkM"
+host="$source_run/host"
+genes="$HOME/BrassiTrace/data/arabidopsis/TAIR10_EnsemblPlants63/Arabidopsis_thaliana.TAIR10.63.gff3.gz"
+dna="$edta/genome/Col-0.fa"
+te="$edta/Col-0.EDTA.TEanno.gff3"
+mp="$HOME/BrassiTrace/tools/miniprot-0.18/miniprot"
+export PYTHONHASHSEED=0
+
+(cd "$edta"; sha256sum --quiet -c PASS.sha256)
+(cd "$source_run"; sha256sum --quiet -c PASS.sha256; cd host; sha256sum --quiet -c SHA256SUMS.txt)
+printf '%s  %s\n' \
+39f97354999cc9599ee93198c196d23355f1c34162ae0b98e2b82197cf325903 "$genes" \
+1b2b999431bdca667b3181c15dcbdc6b38b64001da07eec8149b674a28848754 "$dna" \
+63a7b65a5af0040309b97d35f468e34be3791aeeba961db64d73bc4dc3b9767a "$mp" \
+84976d307b77f1859bb68ec6ea91cf8c0a31f0b3a57b3a552fbce2cc2b89844a "$host/clean_host_naurg.faa" > INPUT_LOCK.sha256
+printf 'a8a206755f61432eaa7f5046528729c0c1f375513c1a416efe8b1b61a2a315b4  %s\n' "$te" >> INPUT_LOCK.sha256
+sha256sum "$host/provenance.json" >> INPUT_LOCK.sha256
+sha256sum --quiet -c INPUT_LOCK.sha256
+mkdir -p work/{project,A} logs
+printf 'stage\tstart_iso8601\n' > STAGES.tsv
+record_stage() { printf '%s\t%s\n' "$1" "$(date -Is)" | tee -a "$run/STAGES.tsv"; }
+run_cli() { python -u -m teboundaudit "$@"; }
+verify_stage() { (cd "$1" && sha256sum --quiet -c SHA256SUMS.txt); }
+
+record_stage scan_all
+run_cli scan-loci --fasta "$dna" --seqid "$seq" --genes "$genes" --te "$te" --species "Arabidopsis thaliana" \
+    --assembly TAIR10 --sample Col-0 --out work/scan > logs/scan.log 2>&1
+hosts=(--proteins "$host/clean_host_naurg.faa" --provenance "$host/provenance.json" --miniprot "$mp")
+cd work
+verify_stage scan
+record_stage domains
+python -u "$run/cluster/chr_domains.py" --scan scan --config "$run/config/defaults.toml" --out domains > "$run/logs/domains.log" 2>&1
+verify_stage domains
+record_stage project
+printf '%s\n' '{"shards":["part000","part001","part002"]}' > project/shards.json
+pids=()
+for n in 0 1 2; do
+    run_cli project --scan scan "${hosts[@]}" --threads 3 --shard-index "$n" --shard-count 3 \
+      --recheck-empty --out "project/part00$n" > "$run/logs/project$n.log" 2>&1 &
+    pids+=($!)
+done
+rc=0
+for pid in "${pids[@]}"; do wait "$pid" || rc=1; done
+[[ "$rc" == 0 ]]
+for d in project/part00{0,1,2}; do verify_stage "$d"; done
+record_stage refine
+run_cli refine --scan scan --project project --out refined --reproject "${hosts[@]}" --threads 12 > "$run/logs/refine.log" 2>&1
+verify_stage refined
+record_stage evidence
+run_cli audit-evidence --scan refined --project refined --workers 1 --domains domains/viridiplantae.domtblout \
+    --domains domains/tir.domtblout --out A/evidence > "$run/logs/evidence.log" 2>&1
+verify_stage A/evidence
+record_stage triage
+run_cli triage --evidence A/evidence --out A/result > "$run/logs/triage.log" 2>&1
+verify_stage A/result
+cd "$run"
+record_stage verified_timing
+python -u cluster/p3a_timing.py work | tee logs/timing.log
+sha256sum --quiet -c FROZEN.sha256 INPUT_LOCK.sha256
+
+sha256sum work/{scan,refined,domains,A/result,A/evidence,timing}/SHA256SUMS.txt \
+      INPUT_LOCK.sha256 FROZEN.sha256 > AUDIT_COMPLETE.sha256
+record_stage topics
+python -u cluster/rc_topics.py work "$genes" "$seq" > logs/topics.log 2>&1 || { tail -n 12 logs/topics.log; exit 1; }
+verify_stage work/topics
+sha256sum AUDIT_COMPLETE.sha256 work/topics/SHA256SUMS.txt > FULL_PASS.sha256
+record_stage done
