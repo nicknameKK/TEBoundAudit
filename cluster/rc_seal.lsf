@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_rcseal
+#BSUB -n 2
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+set -eo pipefail
+umask 027
+cd "${LS_SUBCWD:?}"
+source "$HOME/anaconda3/etc/profile.d/conda.sh"
+conda activate "$HOME/anaconda3/envs/liftoff_lb"
+set -u
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src:$PWD" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+
+sha256sum --quiet -c config/*FREEZE.sha256 FROZEN.sha256
+
+base=/gss1/home/radishlab6014/workstation/TEBoundAudit/runs
+summary="$base/$(head -n 1 RUN_IDS)"
+cmp "$summary/FROZEN.sha256" FROZEN.sha256
+python -u cluster/rc_collect.py "$summary" > collect.log 2>&1 || { tail -n 20 collect.log; exit 1; }
+python -u cluster/rc_verify.py review > RECHECK.json || { tail -c 900 RECHECK.json; exit 1; }
+name=$(basename "$PWD")
+tar -cf - review RECHECK.json | gzip -2 > "$name.tar.gz"
+sha256sum "$name.tar.gz" | tee ARCHIVE.sha256
+wc -l review/SHA256SUMS.txt
+ls -lh "$name.tar.gz"

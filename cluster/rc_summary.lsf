@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_rcsummary
+#BSUB -n 12
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+set -eo pipefail
+umask 027
+cd "${LS_SUBCWD:?}"
+source "$HOME/anaconda3/etc/profile.d/conda.sh"
+conda activate "$HOME/anaconda3/envs/liftoff_lb"
+set -u
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src:$PWD" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+
+sha256sum --quiet -c config/*FREEZE.sha256 FROZEN.sha256
+base=/gss1/home/radishlab6014/workstation/TEBoundAudit/runs
+genes="$HOME/BrassiTrace/data/arabidopsis/TAIR10_EnsemblPlants63/Arabidopsis_thaliana.TAIR10.63.gff3.gz"
+mapfile -t names < RUN_IDS
+runs=()
+works=()
+for i in 0 1 2 3 4; do
+    r="$base/${names[$i]}"
+    [[ "$(head -n 1 "$r/RUN_IDS")" == "$((i+1))" ]]
+    cmp "$r/FROZEN.sha256" FROZEN.sha256
+    runs+=("$r")
+    works+=("$r/work")
+done
+gate="$base/${names[5]}"
+nau="$base/${names[6]}"
+counter="$base/${names[7]}"
+host="$base/p3host.cfsv8CkM/host"
+for d in "$gate" "$nau" "$counter"; do
+    cmp "$d/FROZEN.sha256" FROZEN.sha256
+    (cd "$d"; sha256sum --quiet -c PASS.sha256)
+done
+for r in "${runs[@]}"; do
+    (cd "$r"; sha256sum --quiet -c FULL_PASS.sha256 AUDIT_COMPLETE.sha256 INPUT_LOCK.sha256)
+    cmp "${runs[0]}/INPUT_LOCK.sha256" "$r/INPUT_LOCK.sha256"
+done
+(cd "$host"; sha256sum --quiet -c SHA256SUMS.txt)
+mkdir logs
+python -u cluster/rc_merge.py genome "${works[@]}" > logs/merge.log 2>&1 || { tail -n 12 logs/merge.log; exit 1; }
+python -u cluster/rc_panel.py "$genes" panel "${works[@]}" > logs/panel.log 2>&1 || { tail -n 12 logs/panel.log; exit 1; }
+python -u cluster/rc_details.py "${works[@]}" > logs/details.log 2>&1 || { tail -n 12 logs/details.log; exit 1; }
+python -u cluster/rc_raw.py "$host" "${works[@]}" > logs/raw.log 2>&1 || { tail -n 18 logs/raw.log; exit 1; }
+for d in panel genome raw_checks details; do
+    (cd "$d"; sha256sum --quiet -c SHA256SUMS.txt)
+done
+sha256sum FROZEN.sha256 RUN_IDS {panel,genome,raw_checks,details}/SHA256SUMS.txt > PASS.sha256
+cat raw_checks/by_chromosome.tsv
