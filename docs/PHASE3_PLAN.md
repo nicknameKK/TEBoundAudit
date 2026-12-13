@@ -13,7 +13,7 @@
 
 LSF 作业 [488769](../runs/pre3.4vOQ84WQ/488769.out) 在 `normal` 队列的 `compute31` 上使用 2 槽，耗时 66 秒。快检快照 [cb9f660](../runs/pre3.4vOQ84WQ/check/REVISION)。[归档](../runs/pre3.4vOQ84WQ/check.tar.gz) SHA-256 为 `eb8eea371e945fc0b7b45e57abbf5a18bad5e234f81bf24ffc112fa86327a85f`，附[包内清单](../runs/pre3.4vOQ84WQ/check/SHA256SUMS.txt)。
 
-[工具清单](../runs/pre3.4vOQ84WQ/check/PHASE3_TOOLS_CHECK.tsv) 记录 12 个安装入口。[命令记录](../runs/pre3.4vOQ84WQ/check/tool_evidence/parameters.json) 和[依赖表](../runs/pre3.4vOQ84WQ/check/tool_evidence/dependencies.tsv) 区分了实际执行和仅发现路径。探测使用各前缀的 `bin` 加系统路径，未执行各环境激活钩子。下表以原始输出为准，`$APP` 指 `/gss1/App_dir/anaconda3/envs`，大小写区分环境。
+[工具清单](../runs/pre3.4vOQ84WQ/check/PHASE3_TOOLS_CHECK.tsv) 记录 12 个安装入口。[逐条日志复核表](PHASE3_TOOL_REVIEW.tsv) 保留退出码并补充横幅、版本与依赖警告的判读，原始清单不改写。[命令记录](../runs/pre3.4vOQ84WQ/check/tool_evidence/parameters.json) 和[依赖表](../runs/pre3.4vOQ84WQ/check/tool_evidence/dependencies.tsv) 区分了实际执行和仅发现路径。探测使用各前缀的 `bin` 加系统路径，未执行各环境激活钩子。下表以原始输出为准，`$APP` 指 `/gss1/App_dir/anaconda3/envs`，大小写区分环境。
 
 | 工具 | 已验证 | 仍须验证 |
 |---|---|---|

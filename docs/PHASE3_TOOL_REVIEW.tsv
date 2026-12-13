@@ -1,0 +1,13 @@
+lsf_job	tool	prefix	version	probe	exit_code	reviewed_status	dependency_or_library_limit	raw_logs
+488769	EDTA	/gss1/App_dir/anaconda3/envs/EDTA	2.0.1	--help	0	HELP_CONFIRMED	EDTA 横幅和帮助可读。未运行内部依赖自检或实际注释。水稻示例库不能验证目标物种覆盖。	001.txt
+488769	RepeatMasker	/gss1/App_dir/anaconda3/envs/EDTA	4.1.1	-version	1	BANNER_ONLY	参数不受支持。rmblastn 2.10.0+ 可启动。Dfam 3.2 有植物分类名，未核实十字花科共识序列覆盖。	002.txt,022.txt,045.txt,046.txt,047.txt,048.txt
+488769	TEsorter	/gss1/App_dir/anaconda3/envs/EDTA	1.3	--version,-h	0,0	VERSION_AND_HELP_WITH_WARNING	缺 DRMAA 调度库。版本与帮助均有输出，未实际分类。	003.txt,004.txt
+488769	RepeatMasker	/gss1/home/radishlab6014/anaconda3/envs/LTR_retriever	4.2.2	-version	1	BANNER_ONLY	参数不受支持。rmblastn 超时。Dfam 3.9 仅分区 0，缺 rosids 分区 5。	005.txt,049.txt,050.txt,051.txt
+488769	TEsorter	/gss1/home/radishlab6014/anaconda3/envs/LTR_retriever	1.5.1 (conda)	--version	TIMEOUT	NOT_CONFIRMED	7 秒超时。hmmsearch 和 hmmscan 可启动，已核验的 REXdb 蛋白域库不能替代 TE 坐标。	006.txt,028.txt,029.txt
+488769	RepeatMasker	/gss1/App_dir/anaconda3/envs/edta	4.1.2-p1	-version	1	BANNER_ONLY	参数不受支持。rmblastn 2.11.0+ 可启动，未验证植物家族覆盖。	007.txt,031.txt
+488769	TEsorter	/gss1/App_dir/anaconda3/envs/edta	1.3	--version,-h	0,0	VERSION_AND_HELP_WITH_WARNING	缺 DRMAA 调度库。版本与帮助均有输出，未实际分类。	008.txt,009.txt
+488769	TEsorter	/gss1/home/radishlab6014/anaconda3/envs/xk	1.5.1	--version	0	VERSION_CONFIRMED	版本返回 0，未实际分类。	010.txt
+488769	RepeatMasker	/gss1/App_dir/RepeatMasker	4.1.0	-version	1	BANNER_ONLY	参数不受支持，所测路径缺 trf 与检索引擎。	011.txt
+488769	RepeatMasker	/gss1/App_dir/anaconda3/envs/repeatmodeler	4.1.0	-version	1	BANNER_ONLY	参数不受支持，未验证植物家族覆盖。	012.txt
+488769	RepeatMasker	/gss1/App_dir/anaconda3/envs/ltr_retriever	4.1.0	-version	1	BANNER_ONLY	参数不受支持，未验证植物家族覆盖。	013.txt
+488769	RepeatMasker	/gss1/App_dir/anaconda3/envs/Maker	4.1.0	-version	1	BANNER_ONLY	参数不受支持，未验证植物家族覆盖。	014.txt
