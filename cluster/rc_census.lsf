@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_rccount
+#BSUB -n 2
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+set -eo pipefail
+umask 027
+cd "${LS_SUBCWD:?}"
+source "$HOME/anaconda3/etc/profile.d/conda.sh"
+conda activate "$HOME/anaconda3/envs/liftoff_lb"
+set -u
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src:$PWD" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+
+sha256sum --quiet -c config/*FREEZE.sha256 FROZEN.sha256
+base=/gss1/home/radishlab6014/workstation/TEBoundAudit/runs
+genes="$HOME/BrassiTrace/data/arabidopsis/TAIR10_EnsemblPlants63/Arabidopsis_thaliana.TAIR10.63.gff3.gz"
+mapfile -t names < RUN_IDS
+runs=()
+works=()
+for i in 0 1 2 3 4; do
+    r="$base/${names[$i]}"
+    [[ "$(head -n 1 "$r/RUN_IDS")" == "$((i+1))" ]]
+    cmp "$r/FROZEN.sha256" FROZEN.sha256
+    runs+=("$r")
+    works+=("$r/work")
+done
+python cluster/rc_census.py "$genes" "${runs[@]}"
+(cd census; sha256sum --quiet -c SHA256SUMS.txt)
+sha256sum FROZEN.sha256 census/SHA256SUMS.txt > PASS.sha256
