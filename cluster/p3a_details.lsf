@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_p3check
+#BSUB -n 2
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+set -eo pipefail
+umask 027
+cd "${LS_SUBCWD:?}"
+source "$HOME/anaconda3/etc/profile.d/conda.sh"
+conda activate "$HOME/anaconda3/envs/liftoff_lb"
+set -u
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src:$PWD" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+
+sha256sum --quiet -c config/A6_FREEZE.sha256 FROZEN.sha256
+
+root=/gss1/home/radishlab6014/workstation/TEBoundAudit/runs
+read -r chr < CHR_RUN
+read -r te host parent < "$root/$chr/SOURCES"
+for name in "$chr" "$te" "$host"; do
+    cmp FROZEN.sha256 "$root/$name/FROZEN.sha256"
+done
+(cd "$root/$chr"; sha256sum --quiet -c AUDIT_COMPLETE.sha256 INPUT_LOCK.sha256; cd work/timing; sha256sum --quiet -c SHA256SUMS.txt)
+(cd "$root/$te"; sha256sum --quiet -c PASS.sha256; cd review/genome_qc; sha256sum --quiet -c SHA256SUMS.txt)
+python -u cluster/p3a_details.py "$root/$te" "$root/$host/host" "$root/$chr/work"
+(cd details; sha256sum --quiet -c SHA256SUMS.txt)
+sha256sum details/SHA256SUMS.txt cluster/p3a_{details,checkpilot,recheck}.py CHR_RUN > VERIFIED.sha256
