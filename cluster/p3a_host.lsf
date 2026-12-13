@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_p3host
+#BSUB -n 12
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+set -eo pipefail
+umask 027
+cd "${LS_SUBCWD:?}"
+source "$HOME/anaconda3/etc/profile.d/conda.sh"
+conda activate "$HOME/anaconda3/envs/liftoff_lb"
+set -u
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src:$PWD" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+
+sha256sum --quiet -c config/A6_FREEZE.sha256 FROZEN.sha256
+[[ "$LSB_DJOB_NUMPROC" == 12 ]]
+python -u cluster/p3a_host.py > host.log 2>&1 || { tail -30 host.log; exit 1; }
+cat host.log
+cp FROZEN.sha256 REVISION INFERENCE_REVISION host.log cluster/p3a_host.{py,lsf} host/
+(cd host; sha256sum * > SHA256SUMS.txt; sha256sum --quiet -c SHA256SUMS.txt)
+sha256sum host/SHA256SUMS.txt > PASS.sha256
