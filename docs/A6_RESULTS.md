@@ -53,7 +53,7 @@
 
 ## 可复算证据
 
-[最终精简证据包](../runs/a6.fLMXGIzD/a6.fLMXGIzD.review.tar.gz) 的 SHA-256 为 `df948c095c0aa37ba08378f299409f7ba0ac1ed7b350234f33021769b8bf7ceb`。封装快照 `cb1ad68`，作业 [488815](../runs/a6.fLMXGIzD/488815.out)，核对 [522 个文件](../runs/a6.fLMXGIzD/review/SHA256SUMS.txt)并独立重建 11 张表，逐字节一致。另附[包外摘要](../runs/a6.fLMXGIzD/ARCHIVE.sha256)、[旧草案去向](../runs/a6.fLMXGIzD/review/comparison/prior_proposals.tsv)、[新草案审查表](../runs/a6.fLMXGIzD/review/genome/PROPOSAL_REVIEW.tsv)和[独立对照](../runs/a6.fLMXGIzD/review/comparison/summary.json)。
+[最终精简证据包](../runs/a6.fLMXGIzD/a6.fLMXGIzD.review.tar.gz) 的 SHA-256 为 `2cb2776d59cb1c2a8ca6473c841c6ffb86b0cc5344b3c4945bb3a8069bd7865d`。封装快照 `cb1ad68`，作业 [488815](../runs/a6.fLMXGIzD/488815.out)，核对 [522 个文件](../runs/a6.fLMXGIzD/review/SHA256SUMS.txt)并独立重建 11 张表，逐字节一致。另附[包外摘要](../runs/a6.fLMXGIzD/ARCHIVE.sha256)、[旧草案去向](../runs/a6.fLMXGIzD/review/comparison/prior_proposals.tsv)、[新草案审查表](../runs/a6.fLMXGIzD/review/genome/PROPOSAL_REVIEW.tsv)和[独立对照](../runs/a6.fLMXGIzD/review/comparison/summary.json)。
 
 封装时从 a5 封存包取回旧审查表，保留原始 GFF3 的 0444 权限，并检查大小写不敏感文件系统中的重名。早期作业 488812 的 Linux 归档含同名文件 GATE 与目录 gate，已由本版取代。最终包中的元数据名为 GATE_SNAPSHOT.txt，结果表与计算作业未变。
 
