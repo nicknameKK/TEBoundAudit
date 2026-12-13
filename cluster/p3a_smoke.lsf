@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_p3smoke
+#BSUB -n 16
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+set -eo pipefail
+umask 027
+cd "${LS_SUBCWD:?}"
+source "$HOME/anaconda3/etc/profile.d/conda.sh"
+conda activate "$HOME/anaconda3/envs/liftoff_lb"
+set -u
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src:$PWD" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+
+sha256sum --quiet -c config/A6_FREEZE.sha256 FROZEN.sha256
+[[ "$LSB_DJOB_NUMPROC" == 16 ]]
+root=/gss1/home/radishlab6014/workstation/TEBoundAudit/runs
+read -r hostjob hostid < HOST
+hostdir="$root/$hostjob"
+runner="$CONDA_PREFIX/bin/python"
+name=$(basename "$PWD")
+mkdir -p review/{smoke,source/cluster} smoke
+step=host
+finish_p3_smoke() {
+    local rc=$?
+    trap - EXIT
+    set -eo pipefail
+    printf 'step\treturn_code\tjob\thost\n%s\t%s\t%s\t%s\n' "$step" "$rc" "$LSB_JOBID" "$(hostname)" > review/STATUS.tsv
+    cp -p REVISION INFERENCE_REVISION FROZEN.sha256 HOST review/
+    cp -p cluster/{p3a_host.py,p3a_host.lsf,p3a_reference.py,p3a_smoke.lsf,p3a_edta_run.py,p3a_edta_check.py} review/source/cluster/
+    cp -rp src benchmarks config review/source/
+    cp -p cluster/chr_domains.py review/source/cluster/
+    (cd review; find . -type f ! -path ./SHA256SUMS.txt -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS.txt; sha256sum --quiet -c SHA256SUMS.txt)
+    tar -czf "$name.tar.gz" review
+    sha256sum "$name.tar.gz" | tee ARCHIVE.sha256
+    cat review/STATUS.tsv
+    exit "$rc"
+}
+trap finish_p3_smoke EXIT
+cmp FROZEN.sha256 "$hostdir/FROZEN.sha256"
+(cd "$hostdir"; sha256sum --quiet -c PASS.sha256; cd host; sha256sum --quiet -c SHA256SUMS.txt)
+cp -rp "$hostdir/host" review/
+cp -p "$hostdir/$hostid".{out,err} review/
+(cd review/host; sha256sum --quiet -c SHA256SUMS.txt)
+step=reference
+python -u cluster/p3a_reference.py > review/reference.log 2>&1 || { tail -15 review/reference.log; exit 1; }
+cat review/reference.log
+(cd reference; sha256sum --quiet -c ../review/reference/FASTA.sha256)
+cp reference/slice.fa smoke/
+step=edta_smoke
+prefix=/gss1/App_dir/anaconda3/envs/EDTA
+sha256sum "$prefix"/{bin/EDTA.pl,share/EDTA/EDTA.pl,share/EDTA/EDTA_raw.pl} > review/smoke/EDTA.sha256
+echo "c121c7da9579746321d49b8de7099eab811aad9f7218ad8aa3e37854b9becd79  $prefix/bin/EDTA.pl" | sha256sum --quiet -c -
+(
+    set +u
+    unset PYTHONPATH
+    conda activate "$prefix" >review/smoke/activation.log 2>&1
+    [[ "$CONDA_PREFIX" == "$prefix" ]]
+    exec "$runner" -I -u cluster/p3a_edta_run.py smoke
+) >review/smoke/driver.log 2>&1
+step=smoke_gff3
+python -u cluster/p3a_edta_check.py reference/slice.fa review/smoke/TEanno.gff3 review/smoke_qc > review/smoke_qc.log 2>&1
+step=passed
+sha256sum review/smoke_qc/SHA256SUMS.txt review/smoke/TEanno.gff3 review/host/SHA256SUMS.txt review/reference/FASTA.sha256 > PASS.sha256
