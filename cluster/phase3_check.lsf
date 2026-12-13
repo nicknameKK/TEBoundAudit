@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_pre3
+#BSUB -n 2
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+set -eo pipefail
+umask 027
+cd "${LS_SUBCWD:?}"
+source "$HOME/anaconda3/etc/profile.d/conda.sh"
+conda activate "$HOME/anaconda3/envs/liftoff_lb"
+set -u
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src:$PWD" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+
+[[ "$LSB_DJOB_NUMPROC" == 2 ]]
+mkdir check
+cp REVISION cluster/phase3_*.py cluster/phase3_check.lsf check/
+python -u cluster/phase3_tools.py check > check/probe.log 2>&1 &
+p=$!
+s=0
+python -u cluster/phase3_assets.py check/assets > check/scan.log 2>&1 || s=1
+wait "$p" || s=1
+cat check/probe.log check/scan.log
+(cd check; find . -type f ! -path ./SHA256SUMS.txt -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS.txt; sha256sum --quiet -c SHA256SUMS.txt)
+tar -czf check.tar.gz check
+sha256sum check.tar.gz
+exit "$s"
