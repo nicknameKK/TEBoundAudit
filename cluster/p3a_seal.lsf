@@ -30,6 +30,24 @@ cp -p RUN_IDS FROZEN.sha256 review/
 for j in "$p/$jidp" "$f/$jidf" "$e/488839" "$h/488831" "p3smoke.U9sHwCFu/488832"; do
     cp -p "$home/$j".{out,err} review/logs/
 done
+details="$home/p3details.JxQuko4P"
+[[ "$(<"$details/CHR_RUN")" == "$f" ]]
+cmp "$details/FROZEN.sha256" FROZEN.sha256
+(cd "$details"; sha256sum --quiet -c VERIFIED.sha256; cd details; sha256sum --quiet -c SHA256SUMS.txt)
+for file in p3a_details.py p3a_checkpilot.py p3a_recheck.py; do cmp "cluster/$file" "$details/cluster/$file"; done
+cp -rp "$details/details" review/details
+cp -p "$details/REVISION" review/DETAILS_REVISION
+cp -p "$details/VERIFIED.sha256" review/DETAILS_VERIFIED.sha256
+cp -p "$details/CHR_RUN" review/
+cp -p "$details/488950".{out,err} review/logs/
+qc="$home/p3qc.ili8268q"
+cmp FROZEN.sha256 "$qc/FROZEN.sha256"
+[[ "$(<"$qc/RUN_IDS")" == "$p $f" ]]
+(cd "$qc"; sha256sum --quiet -c PASS.sha256; cd followup; sha256sum --quiet -c SHA256SUMS.txt)
+cmp cluster/p3a_followup.py "$qc/cluster/p3a_followup.py"
+cp -rp "$qc/followup" review/
+cp -p "$qc/REVISION" review/FOLLOWUP_REVISION
+cp -p "$qc/488974".{out,err} review/logs/
 cp -rp "$home/$p/logs" review/pilot/
 cp -rp "$home/$f/logs" review/chr4/
 cp -p "$home/$p/cluster/p3a_chr.lsf" review/pilot/

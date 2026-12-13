@@ -1,6 +1,6 @@
 # TEBoundAudit
 
-**0.1.0a6 · NAU-RG 全基因组只读审计**　植物高重复基因组已有 GFF3 编码边界的只读审计 CLI。输入为未屏蔽 DNA、基因模型、TE 注释、跨物种非 TE 宿主蛋白，以及可选的独立转录和结构域证据。所有结构建议均需人工复核。Phase 2C 对照覆盖 NAU-RG 全部九条染色体和 13 份 RNA-seq BAM。Tier 2 真实位点独立真值验证仍待开展。仓库尚未公开发布。
+**0.1.0a6 · NAU-RG 全基因组与 Col-0 Chr4 跨属只读审计**　植物高重复基因组已有 GFF3 编码边界的只读审计 CLI。输入为未屏蔽 DNA、基因模型、TE 注释、跨物种非 TE 宿主蛋白，以及可选的独立转录和结构域证据。所有结构建议均需人工复核。Phase 2C 对照覆盖 NAU-RG 全部九条染色体和 13 份 RNA-seq BAM。Tier 2 真实位点独立真值验证仍待开展。仓库尚未公开发布。
 
 - [Phase 0 数据和环境](docs/PHASE0.md)
 - [冻结设计](docs/PHASE1_DESIGN.md) · [运行参数](config/defaults.toml) · [82 列字典](docs/AUDIT_SCHEMA.tsv)
@@ -12,6 +12,7 @@
 - [v0.1.0a5 全基因组报告与证据索引](docs/PHASE2C_RESULTS.md)
 
 - [v0.1.0a6 原接头安全复测](docs/A6_RESULTS.md) · [Phase 3 工具快检与备选方案](docs/PHASE3_PLAN.md)
+- [Phase 3A 冻结版跨属审计、EDTA 分类与风险位点](docs/PHASE3A_RESULTS.md)
 
 ## v0.1.0a6 原接头保护
 
