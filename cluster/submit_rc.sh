@@ -8,7 +8,7 @@ sha256sum --quiet -c config/*FREEZE.sha256
 stage="${1:?gate, nau, chr, summary or seal}"
 shift
 case "$stage" in
- gate|nau|chr|census|summary|seal) ;;
+ gate|nau|chr|census|summary|review|seal) ;;
  *) exit 2 ;;
 esac
 run=$(mktemp -d "$root/runs/rc$stage.XXXXXXXX")
