@@ -27,7 +27,8 @@ for d in replay genome comparison; do (cd "$r/$d"; sha256sum --quiet -c SHA256SU
 mkdir -p review/{prior/genome/B,gate,logs}
 cp -r src config tests docs cluster pyproject.toml README.md review/
 cp REVISION review/BUNDLE_REVISION
-cp -rp "$r"/{GATE,REVISION,genome,replay,comparison,PASS.sha256,REPLAY.sha256,FROZEN.sha256,merge.log,compare.log,replay.log} review/
+cp "$r/GATE" review/GATE_SNAPSHOT.txt
+cp -rp "$r"/{REVISION,genome,replay,comparison,PASS.sha256,REPLAY.sha256,FROZEN.sha256,merge.log,compare.log,replay.log} review/
 cp "$r/$b".{out,err} "$gate/$g".{out,err} review/logs/
 cp -r "$gate"/{REVISION,tests.log,regression,PASS.sha256,FROZEN.sha256} review/gate/
 cp -p "$old"/genome/B/{audit.tsv,proposed_fixes.gff3} review/prior/genome/B/
@@ -46,6 +47,16 @@ cd review
 for f in genome/B/proposed_fixes.gff3 Chr{1..9}/B/result/proposed_fixes.gff3; do
   [[ "$(stat -c %a "$f")" == 444 ]] || { echo "GFF mode changed: $f" >&2; exit 1; }
 done
+# Reject file/directory collisions on case-insensitive clients before sealing.
+python - <<'PY'
+from pathlib import Path
+seen = {}
+for p in Path(".").rglob("*"):
+    key = str(p).casefold()
+    if key in seen:
+        raise ValueError(f"duplicate portable name {seen[key]} and {p}")
+    seen[key] = p
+PY
 find . -type f ! -path ./SHA256SUMS.txt -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS.txt
 python -u cluster/a6_verify.py .
 cd ..

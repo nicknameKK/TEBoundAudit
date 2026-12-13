@@ -53,7 +53,7 @@
 
 ## 可复算证据
 
-[精简证据包](../runs/a6.fLMXGIzD/a6.fLMXGIzD.review.tar.gz) 的 SHA-256 为 `df948c095c0aa37ba08378f299409f7ba0ac1ed7b350234f33021769b8bf7ceb`。封装作业 488812 复验 521 项 SHA-256，独立重建 11 张对照表，逐字节一致。此前两次打包检查分别发现旧表仅位于封存包，以及复制时文件权限被收紧，均在封装步骤修复，未重算或改写 B 组。见[封装日志](../runs/a6.fLMXGIzD/488812.out)、[包内清单](../runs/a6.fLMXGIzD/review/SHA256SUMS.txt)和[独立对照](../runs/a6.fLMXGIzD/review/comparison/summary.json)。
+精简证据包同时提供包外 ARCHIVE.sha256 与包内 SHA256SUMS.txt。封装时保留 GFF3 权限，并检查大小写不敏感文件系统中的重名。包内清单和原始结果均不依赖归档自身的哈希值。
 
 - 测试快照 `a36d998`，作业 488772，12 槽，29 秒，峰值 29 MB。143 项单测通过。主组、首次分化组、独立留出组分别 120/120、118/120、116/120。与 a5 逐事件比较无变化、无新增错误。三组的误清除、误判伪影、串联旁系误裂分指标均为 0。见 `gate/tests.log`、`gate/regression/summary.tsv` 及各组 score 目录。
 - B 组快照 `80bc660`，作业 488773，12 槽，110 秒，峰值 717 MB。a5 精简包 SHA-256 为 `a88623cbe68167e4770639ff8171e99964ba4f4a8ac00d8c9a0cd5ddd824a419`。以封存清单锁定输入，核对 1,362 个文件、9 套投影、18 张域表及 13 对 BAM 和索引。输入核验 41.73 秒，最多 3 条染色体并行的分诊用时 36.81 秒。未重跑 miniprot、hmmsearch 或 audit-evidence。详见 `replay/` 和 `logs/`。
