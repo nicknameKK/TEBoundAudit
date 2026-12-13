@@ -1,6 +1,7 @@
 """Command-line entry point."""
 import argparse
 import sys
+from . import __version__
 from .common import DATA, Stage
 
 
@@ -12,6 +13,7 @@ def main(argv=None):
             argv += ["--config",str(DATA/"config/defaults.toml")]
         return score(argv[1:])
     p = argparse.ArgumentParser(prog="teboundaudit", description="Read-only TE boundary audit")
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     subs = p.add_subparsers(required=True,dest="command")
     subs.add_parser("score",help="Independent benchmark scoring")
     for name,arguments in [("scan-loci",("fasta","genes","te","species","assembly","sample")),

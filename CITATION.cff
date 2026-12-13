@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: "If you use TEBoundAudit in your research, please cite the software version you used."
+type: software
+title: "TEBoundAudit"
+authors:
+  - name: "TEBoundAudit contributors"
+version: "0.1.0"
+date-released: 2026-12-13
+license: MIT
+abstract: >-
+  TEBoundAudit is a read-only command-line tool for auditing coding boundaries
+  near transposable elements in existing GFF3 gene annotations. It combines
+  repeat coordinates and cross-species protein alignments with optional
+  transcript and protein-domain evidence. It records seven possible outcomes,
+  including explicit abstentions, and writes separate proposals for manual review.
+keywords:
+  - genome annotation
+  - transposable elements
+  - gene models
+  - GFF3
+  - comparative genomics

@@ -1,0 +1,34 @@
+name: Test installed CLI
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install the packaged CLI
+        run: python -m pip install .
+      - name: Check frozen resources and run offline quickstart outside the checkout
+        run: |
+          sha256sum -c config/RC1_FREEZE.sha256
+          cd "$RUNNER_TEMP"
+          teboundaudit --version
+          teboundaudit --help
+          for cmd in scan-loci project refine audit-evidence triage score; do
+            teboundaudit "$cmd" --help > /dev/null
+          done
+          bash "$GITHUB_WORKSPACE/examples/quickstart/run_quickstart.sh" --out "$RUNNER_TEMP/demo"
+      - name: Run unit tests with BAM support
+        run: |
+          python -m pip install "pysam>=0.22"
+          python -m pip check
+          python -m unittest discover -s tests -v

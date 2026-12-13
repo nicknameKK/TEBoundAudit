@@ -1,167 +1,231 @@
 # TEBoundAudit
 
-**v0.1.0-rc1 · NAU-RG 全基因组与 Col-0 五条核染色体跨属只读审计**　植物高重复基因组已有 GFF3 编码边界的只读审计 CLI。输入为未屏蔽 DNA、基因模型、TE 注释、跨物种非 TE 宿主蛋白，以及可选的独立转录和结构域证据。所有结构建议均需人工复核。Phase 2C 对照覆盖 NAU-RG 全部九条染色体和 13 份 RNA-seq BAM。Tier 2 真实位点独立真值验证仍待开展。仓库尚未公开发布。
+**Read-only forensic auditor for transposable element (TE)–gene coding boundary artifacts in plant and non-model eukaryotic GFF3 annotations.**
 
-- [Phase 0 数据和环境](docs/PHASE0.md)
-- [冻结设计](docs/PHASE1_DESIGN.md) · [运行参数](config/defaults.toml) · [82 列字典](docs/AUDIT_SCHEMA.tsv)
-- [Phase 1 实测与复核](docs/PHASE1_RESULTS.md) · [Phase 1.5 变更及独立留出](docs/PHASE15_RESULTS.md)
-- [Chr1 单染色体试点](docs/PHASE2A_RESULTS.md) · [Phase 2B 资产和缺口](docs/PHASE2B_ASSETS.md)
-- [v0.1.0a3 的 A/B 实测报告和证据索引](docs/A3_RESULTS.md)
-- [v0.1.0a4 的 Chr1 配对复测与逐样本核验](docs/A4_RESULTS.md)
+[English](README.md) | [简体中文](README_CN.md)
 
-- [v0.1.0a5 全基因组报告与证据索引](docs/PHASE2C_RESULTS.md)
+[![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Release](https://img.shields.io/badge/version-0.1.0-orange.svg)](CHANGELOG.md)
 
-- [v0.1.0a6 原接头安全复测](docs/A6_RESULTS.md) · [Phase 3 工具快检与备选方案](docs/PHASE3_PLAN.md)
-- [Phase 3A 冻结版跨属审计、EDTA 分类与风险位点](docs/PHASE3A_RESULTS.md)
+---
 
-- [Phase 3B 五条核染色体审计、回归与复算](docs/PHASE3B_RESULTS.md)
+## Why TEBoundAudit?
 
-## v0.1.0-rc1 独立参考冲突保护
+High-TE plant genomes routinely confuse automated gene annotation pipelines (`EVM`, `MAKER`, `BRAKER`, `Helixer`), producing coding exons swallowed by flanking/intronic TEs, single host genes split across inserted TEs, conserved exons lost to aggressive repeat masking, and standalone transposase ORFs misannotated as host genes. Yet blindly purging every gene or exon that overlaps a repeat annotation (`bedtools intersect`) is equally dangerous: it deletes expressed genuine TE exonizations and conserved host genes overlapped by repeat annotations, while remaining completely blind to split genes and masking-truncated exons.
 
-本版将明确 MITE 纳入 TE 类别。请从 scan-loci 开始重跑旧版轨道。使用旧版配置、分母或缺少独立参考信息的证据无法复现 rc1 结果。
+**TEBoundAudit** is a strictly read-only CLI that audits existing GFF3 coding models against unmasked genomic DNA, TE annotations (`RepeatMasker .out` or `EDTA GFF3`), external cross-species non-TE host proteins (`miniprot`), and optional independent transcriptomic (`BAM` / `STAR SJ.out.tab` / full-length `BED12` or `GFF3`) and localized TE protein-domain (`hmmsearch` / `TEsorter`) evidence.
 
-当单个蛋白桥接的裂分候选同时可被不同的非桥接蛋白独立解释，且缺少合格转录桥接支持时，输出 `reference_chimera_or_split_conflict` 保护性弃权。每个独立参考只锚定一个成员，在该成员上的查询和模型 CDS 覆盖均至少 80%，一致性至少 60%，无移码和提前终止，无需投影两端完整。详见 triage 的 `independent_split_refs.tsv`，实际输出以 fix_id 和只读 GFF3 为准。该标志表示证据冲突，不能单独证明参考蛋白为嵌合体。
+| Tool Category | Representative Tools | Primary Scope | How TEBoundAudit Differs |
+| :--- | :--- | :--- | :--- |
+| **Upstream TE library cleaners & classifiers** | `EDTA`, `ProtExcluder`, `RepeatModeler`, `TEsorter`, `TE-Aid` | Clean/classify repeat libraries before annotation | Audits **already-produced GFF3 gene models** at coding-exon resolution |
+| **RNA-seq TE-chimera detectors** | `ChimeraTE`, `TEProf2`, `TEProf3`, `TEchim` | Discover chimeric TE–gene transcripts from RNA-seq | Performs genome-wide **structural forensic triage** (splits, truncations, swallowed exons, pure TEs, clean controls, abstentions) |
+| **Coordinate filters & syntax validators** | `bedtools intersect`, `AGAT`, `gff3validator` | Interval overlap filtering or GFF3 syntax checks | Integrates ORF integrity, canonical splicing, cross-species protein boundaries, tandem/chimera guards, and RNA observability |
+| **TEBoundAudit** | `teboundaudit` | **Read-only TE–gene boundary forensic auditing** | Seven mutually exclusive classes, explicit abstention with `reason_code`, non-destructive `0444` review drafts, full SHA-256 provenance |
 
-## v0.1.0a6 原接头保护
+---
 
-只要一个样本中被替换的任一原接头有至少 3 个合格片段，且该接头读数占它与同一样本最弱必需新接头读数之和的至少 10%，截断或裂分恢复候选即以 `homology_transcript_conflict` 保护性弃权。没有必需新接头时按新接头支持为零处理。只统计真实基因内接头。分样本使用 BAM 或独立的规范 STAR SJ，BAM 优先，同一文库不叠加。单靠 SJ 无法确认同外显子跨界或整段覆盖。
+## Core Design Principles & Safety Redlines
 
-`original_splice_conflicts.tsv` 逐条列出达到绝对读数门槛的原接头，坐标为 0 起点半开区间。低于相对门槛时保留 `competing_original_splice`，不因本规则阻断。达到门槛时另记 `original_splice_veto`，并清空 `fix_id`。草案支持状态保留作审计证据，只有实际写入只读 GFF3 的记录才属于导出集合。冻结配置见 `config/A6_FREEZE.sha256`。
+- **Strictly read-only**: Never modifies input FASTA, GFF3, TE annotations, or BAM files. Structural suggestions are written only to an isolated `0444` file (`proposed_fixes.gff3`) for `TE_SWALLOWED_EXON`, `TE_SPLIT_GENE`, and `MASKING_TRUNCATED_GENE`. `PURE_TE_MISANNOTATED_AS_GENE` never triggers automatic deletion.
+- **Safety redline over recall**: Minimizing false purges of genuine TE exonizations and conserved/domesticated host genes strictly outweighs maximizing artifact recall.
+- **Absence of expression ≠ artifact**: A canonically spliced, intact-ORF TE-overlapping exon without transcript data (or with zero host expression) is **never** called `TE_SWALLOWED_EXON` and **never** over-claimed as `GENUINE_TE_EXONIZATION`; it abstains explicitly (`te_exon_lacks_transcript_evidence`).
+- **Non-circular homology**: Rejects self-reference proteomes (`reject_self_reference = true`) and requires verified external cross-species TE-screened protein provenance (`provenance.json`, `kept_proteins.tsv`, `excluded_proteins.tsv`).
+- **Built-in biological guards**:
+  - **Tandem-paralog guard**: Requires ordered N→C single-protein bridging (`max_shorter_segment_overlap <= 0.15`) so intact tandem duplicates separated by a TE (`tandem_intact`) are checked for competing support before any proposed merge.
+  - **Reference-chimera guard (`reference_chimera_or_split_conflict`)**: Blocks a split-gene merge when distinct non-bridging reference proteins independently cover every member gene (`qcov >= 0.80`, `model_cds_coverage >= 0.80`, `identity >= 0.60`, `fs = ptc = 0`) without independent trans-gene RNA bridging support.
+  - **Original-splice & competing-isoform vetoes**: Blocks recovery drafts whenever replaced original splice junctions or TE-local third splice junctions carry `>= 3` fragments and `>= 10%` relative support in any library.
+  - **Multi-isoform safety**: Evaluates all coding isoforms per gene, merges concordant calls, flags `isoform_conflict` only on mutually exclusive definite verdicts, and lets any protected/weak-positive isoform veto purging.
+- **End-to-end reproducibility**: Every CLI stage writes `PARAMETERS.json`, `INPUT_MANIFEST.tsv`, `run.log`, and `SHA256SUMS.txt`. All `miniprot` parameters (`-p 0.50`, `-G 50000`, `-e 20000`, `--outs=0.50`, `--outc=0.10`, `--gff`, `-u`) are passed explicitly from `config/defaults.toml`.
 
-## v0.1.0a5 全基因组审计（历史版本）
+---
 
-以下 a5 命令仅适用于 Phase 2C 封存快照。
+## Seven-Class Forensic Triage Taxonomy
 
-沿用 a4 冻结的七类标签、全部配置和字段顺序。`mechanism_tag` 仅细分受保护的 `GENUINE_TE_EXONIZATION`。只用同链且通过宿主身份、查询覆盖及 CDS 锚定过滤的命中。代表转录本的 `suspect_host_coverage` ≤0.10 为 `lineage_specific_te_exonization`，≥0.50 为 `conserved_host_or_ancient_te_exon`。覆盖缺失或位于中间区间时为 `supported_coding_exon`。没有可信宿主命中时主表覆盖为 `.`，与可信投影下的零覆盖分开。多异构体的逐条标签见 `transcript_decisions.tsv`。
+Each audited locus (single TE-proximal gene or homology-linked multi-gene cluster, with 1-to-1 unique gene ownership and zero double counting) receives exactly one mutually exclusive top-level `label`:
 
-冻结字典的 `draft_review` 说明沿用了早期的 `RNA_SUPPORTED_REVIEW` 拼写。自 a4 起实际输出为 `RNA_SUPPORTED_RECOVERY`。它表示有独立文库支持新增的重叠 TE 的编码序列，存在其他样本竞争时仍可因保护而不导出。`REVIEW_ONLY` 和 `HOLD_TE_OVERLAP` 均未获得该升级。原 GFF3 不作修改。
+| Top-Level Label | Role | Key Subtypes (`mechanism_tag`) & Decision Summary |
+| :--- | :--- | :--- |
+| **`TE_SWALLOWED_EXON`** | Artifact | `terminal_te_extension`, `internal_te_pseudo_exon` — Homologous protein terminates cleanly before / skips the TE-overlapping coding segment, backed by expressed-host zero-crossing RNA evidence or hard structural TE contamination. |
+| **`TE_SPLIT_GENE`** | Artifact | `intronic_te_split`, `repeat_masked_exon_split` — Adjacent same-strand models separated by an explicit TE (`<= 25 kb`, `>= 100 bp` TE) are bridged by a single continuous, ordered N→C host protein alignment (`union >= 80%`, `gain >= 15%`, `overlap <= 15%`) with no tandem/chimera conflict. |
+| **`MASKING_TRUNCATED_GENE`** | Artifact | `N_coding_recovery`, `C_coding_recovery`, `internal_coding_recovery` — Unmasked DNA re-projection recovers `>= 20 aa` (`gain >= 10%`, total `>= 80%`) of intact, canonically spliced conserved host CDS within `<= 500 bp` of a TE. |
+| **`PURE_TE_MISANNOTATED_AS_GENE`** | Artifact | `te_coding_model` — Conservative 3-gate rule: `>= 80%` CDS explicit-TE overlap **AND** localized core TE coding domain (`>= 25%` or `>= 100 aa`, `i-E <= 1e-5`, excluding host-shared accessory domains like `CHD`) **AND** complete external host search with zero credible host hit. |
+| **`GENUINE_TE_EXONIZATION`** | Protected | `lineage_specific_te_exonization` (`suspect_host_coverage <= 0.10`), `conserved_host_or_ancient_te_exon` (`>= 0.50`), `supported_coding_exon` — Coding TE overlap anchored to non-TE host CDS, confirmed by independent canonical splice chains (`>= 3` reads/junction) or `>= 2` full-length molecules with intact ORF. |
+| **`CLEAN_INTACT_BOUNDARY`** | Clean Control | `nearby_te`, `intronic_te`, `tandem_intact` — Strong cross-species host concordance (`>= 90%` CDS overlap, matching splice chain, `<= 6 bp` end delta), intact ORF, and no TE boundary corruption. |
+| **`AMBIGUOUS_OR_INSUFFICIENT_EVIDENCE`** | Explicit Abstention | Carries one mutually exclusive `reason_code`: `assembly_n_gap_in_locus`, `te_domestication_conflict`, `homology_transcript_conflict`, `reference_chimera_or_split_conflict`, `te_exon_lacks_transcript_evidence`, `weak_positive`, `ambiguous_paralog_or_tandem_split`, `isoform_conflict`, `projection_unresolved`, `repeat_class_unresolved`, `no_repeat_after_refinement`, `gray_zone_overlap_or_coverage`, `multiple_artifact_hypotheses`, or `insufficient_evidence`. |
 
-### 集群复算
+---
 
-这些脚本针对具有原输入目录、三组合成基准和历史 Chr1 快照的 LSF 环境。仅在登录节点提交，所有数据处理均由计算作业执行。首条命令打印全新的运行目录。回归门控成功后将示例目录名替换为实际名称，按可用配额分批提交。
+## Pipeline Architecture
 
-```bash
-cd /gss1/home/radishlab6014/workstation/TEBoundAudit
-bash cluster/submit_a5_gate.sh
-# GATE_PASS 产生后
-run=a5.XXXXXXXX
-bash cluster/submit_a5_chr.sh "$run" Chr1 Chr2 Chr3 Chr4 Chr5
-bash cluster/submit_a5_chr.sh "$run" Chr6 Chr7 Chr8 Chr9
-# Chr1 成功后可独立检查汇总与计数脚本
-bash cluster/submit_a5_post.sh "$run" smoke
-# 九条染色体和 smoke 均成功后，后续三步依次在上一作业成功后提交
-bash cluster/submit_a5_post.sh "$run" report
-bash cluster/submit_a5_post.sh "$run" recount
-bash cluster/submit_a5_post.sh "$run" seal
+```text
+scan-loci  ──▶  project  ──▶  refine  ──▶  audit-evidence  ──▶  triage
+ (GFF3/TE)     (miniprot)   (decompose     (ORF, RNA BAM/SJ,   (7-class audit.tsv
+                             & reproject)   FLNC, TE domains)   + 0444 drafts GFF3)
+                                                                       │
+                                                                       ▼
+                                                            score (standalone, zero
+                                                            inference imports, Tier 1)
 ```
 
-`submit_a5_post.sh` 还接受前置作业编号列表，要求全部 `done` 后再执行。单条染色体使用 12 个槽位，一次在同一节点执行 3 个分片，每片 miniprot 3 线程。分片仅改变任务调度，每个窗口均独立搜索全部 27,307 条蛋白。Chr1 重算扫描和域检索，核对扫描、配置、源文件和清单后复用已封存的独立投影。全染色体的 A 与 B 证据和决策都重新生成。
+---
 
-### 精简包复核
+## Installation
 
-在解包目录按 `SHA256SUMS.txt` 逐文件核验。`python cluster/a5_replay.py .` 使用 Python 3.11+ 标准库检查分母并从 CDS、重复区间、域、转录与决策明细重建朴素坐标基线、三份专题表及分层计数，逐字节比对。集群上请通过计算作业执行。重读完整 BAM 需原始输入及 `pysam`。`RAW_PROJECTIONS.tsv` 提供集群原始 gzip 投影路径、字节数及 SHA-256。
+### Requirements
+- **Python** `>= 3.11`
+- **`miniprot`** `0.18-r281` (required for live projection, optional for the bundled replay)
+- **`pysam`** `>= 0.22` (optional; required only when supplying indexed RNA-seq `BAM` files)
+- **`hmmsearch`** (HMMER 3.x) or **`TEsorter`** (optional; for generating localized TE protein-domain tables prior to `audit-evidence`)
 
-## 在集群上复算 v0.1.0a4
-
-历史版本使用 `55ada18`。
-
-只在登录节点提交作业。下列脚本都使用全新的运行目录和当前 Git 快照。第一次执行 `submit_a4.sh` 运行单测和三组合成基准，独立评分后与 a3 同一事件逐项比较。通过后将后续命令中的 `a4.XXXXXXXX` 替换为首次返回的运行目录名。第二次执行提交 Chr1 和 A/B 两组，最后两条可在 A、B 排队时提交。
-
-```bash
-cd /gss1/home/radishlab6014/workstation/TEBoundAudit
-bash cluster/submit_a4.sh
-bash cluster/submit_a4.sh a4.XXXXXXXX
-bash cluster/submit_a4_report.sh a4.XXXXXXXX
-bash cluster/submit_a4_recount.sh a4.XXXXXXXX
-```
-
-- 复用 a2 已封存的原始投影与 REXdb 两份域表，保留 a3 的建库标定及 13 个 BAM。输入摘要、原始真值、对比结果、LSF 资源和脚本分阶段保留。复测需要可读的原集群资产。普通新数据请按下文 CLI 示例独立扫描和投影。
-- `refine --reproject --proteins ... --provenance ... --miniprot ... --threads 12` 自动选择拆簇后仍有明确 TE 且父窗口搜索完整、无局部同链命中、有竞争信号的事件。对每个子窗重搜全宿主库。如单基因子窗仅见邻居，再做一次核心区检索，核心命中只用于否决无同源断言。其余事件复用原命中。重搜选择、每次命令及结果分别为 `reprojection_selection.tsv`、`reprojection_commands.jsonl` 和 `reprojection.tsv`。省略 `--reproject` 时保留竞争状态，便于复核历史合成基准。
-- 拆簇后局部 ±2 kb 内没有任何明确 TE 或不确定重复的单基因记入 `excluded.tsv`，原窗外基因仍独立标识。全体基因可在 `gene_ownership.tsv` 追踪。仅不确定重复的事件仍在分母中。
-- 草案接头归属由无转录的结构证据先确定。每样本单独计数，达到 ≥3 且竞争占比 ≥10% 的局部替代接头才触发冲突。多个共享端点分别计算，任一达到门槛即保留警示。没有共享端点且跨越疑段的接头按无规范端点支持处理。远端宿主可变剪接单列。若剪接跳过整个模型与草案的编码范围，两端均在范围外，则记录 `bypasses_locus`，不将其归于该基因的局部竞争。`unstranded_only_support` 指仅非链特异样本达到相应支持要求。
-- 第二次提交可指定已封存的同源阶段，例如 `bash cluster/submit_a4.sh a4.XXXXXXXX a4.9s8aZ5qx`。脚本逐文件检查源清单、投影相关代码、配置与输入锁，再完整复制已核验的 `refined/`。A、B 的证据与决策均重新计算。省略第二个目录参数时从原始父窗投影独立重跑子窗筛选与比对。
-- `report/` 保存同分母的版本对照与逐事件去向。`validation/` 复核竞争比例、支持来源、BAM 和 BAI 及两库原表摘要。单独的 `recount.XXXXXXXX` 重新从 BAM 读取四个历史草案区域，按片段名独立复算。
-
-## v0.1.0a3 历史复算
-
-使用 v0.1.0a3 的仓库版本 `a7f9a05`。
-
-使用冻结的三组合成投影和 Chr1 试点原始投影、两份 domtblout，不会扩至全基因组。需要相同历史输入及原始 BAM 和索引。登录节点仅提交。用首次命令返回的实际运行目录名替换下文的占位符。第二条在回归成功后运行，第三条可在 A/B 排队时提交，最后一条在主包封存后运行。
+### Install from Source
 
 ```bash
-cd /gss1/home/radishlab6014/workstation/TEBoundAudit
-bash cluster/submit_a3.sh
-bash cluster/submit_a3.sh a3.XXXXXXXX
-bash cluster/submit_a3_report.sh a3.XXXXXXXX
-bash cluster/submit_a3_cases.sh a3.XXXXXXXX
+# Replace <owner> with the repository owner, or start in an unpacked source tree.
+git clone 'https://github.com/<owner>/TEBoundAudit.git'
+cd TEBoundAudit
+
+# Core CLI (standard library only)
+python -m pip install .
+
+# Add BAM support for the full test suite
+python -m pip install ".[bam]"
+
+# Verify CLI and unit test suite
+teboundaudit --version
+teboundaudit --help
+python -m unittest discover -s tests
 ```
 
-每次运行使用独立目录。主包以 `SHA256SUMS.txt` 封存，基因归属和统计表见 `report/`，原 33 模型见 `domains33/`，逐位点示例另存于 `cases.XXXXXXXX`。报告的运行目录和摘要见上方链接。
+---
 
-## 历史阶段的复算入口
+## Quickstart (Synthetic Demo)
 
-以下旧阶段脚本保留原分组流程。复现已验收的历史结果请使用对应证据包的代码快照。新版同源拆簇与链向标定请使用上面的 a3 入口。
-
-登录节点仅负责提交。已有运行目录不覆盖。以下入口创建新的 Git 快照，先核验配置摘要，在 `normal` 单节点 12 核作业内激活 `liftoff_lb`，单测通过才运行清洗、合成、独立窗口投影、证据整合、分诊、基线、评分和交叉核验。作业还需要已记录的外部 miniprot、hmmsearch、两个 REXdb HMM 库和只读参考文件。参数见 [作业](cluster/phase1.lsf) 和 [输入定义](benchmarks/tier1/prepare.py)。
+A compact, self-contained synthetic example (`SYNTHETIC_DEMO`) is bundled in [examples/quickstart/](examples/quickstart/README.md) so you can verify the complete pipeline end-to-end in under one minute:
 
 ```bash
-cd /gss1/home/radishlab6014/workstation/TEBoundAudit
-bash cluster/submit_phase1.sh
+bash examples/quickstart/run_quickstart.sh
+# Optional live run with miniprot 0.18-r281 on PATH
+bash examples/quickstart/run_quickstart.sh --live
 ```
 
-附加分化组使用 `bash cluster/submit_phase1.sh --divergence`，80% 至不足 85% 和 85% 至不足 90% 的模板各 5 对。保持相同的全查询库和分诊配置。
+The default Bash demo replays recorded alignments offline. It checks all eight synthetic loci. The standalone Tier 1 scorer handles seven and a separate check verifies that the reference-chimera guard blocks the eighth merge. Demo results are excluded from the validation cohorts. For offline installation from source, use `python -m pip install --no-index --no-build-isolation .` with setuptools >=77.0.3 already installed.
 
-首次没有比较对象。若需要比较指定成功作业，可在提交脚本后附同仓库下的 `p1.XXXXXXXX` 运行目录名。两次投影的时间戳、工作目录、运行用时和压缩头会不同。比较的是冻结输入、真实命中原表、分诊与评分文件的内容摘要。
+---
 
-### v0.1.0a2 的跨属留出与染色体试点
+## CLI Usage
 
-`bash cluster/submit_phase1.sh --holdout` 基于两个已锁定的历史模板清单，排除既有模板与配对参考，保持之前的查询库和阈值。新组重新做 miniprot，旧两组从已验证的投影重新计算特征、分诊和独立评分。
-
-在项目根目录以一个精确的组装序列名和分片数提交。每次在不同运行目录创建独立快照。投影使用单节点 12 个槽位，资产盘点及归档作业各 2 个。队列决定实际并发。资产盘点通过可选的 `--with-assets` 启用。第二条命令的参数用第一条返回的运行目录名替换，可直接依赖该批作业完成。
+Each stage writes to a fresh output directory and validates upstream `SHA256SUMS.txt` and frozen configuration compatibility automatically.
 
 ```bash
-bash cluster/submit_phase2.sh Chr1 8 --with-assets
-bash cluster/submit_postflight.sh p2.XXXXXXXX
+# 1. Scan GFF3 gene models and TE annotations (RepeatMasker .out or EDTA GFF3)
+teboundaudit scan-loci \
+  --fasta genome.fa \
+  --genes genes.gff3 \
+  --te repeats.EDTA.TEanno.gff3 \
+  --species "Arabidopsis thaliana" \
+  --assembly TAIR10 \
+  --sample col0 \
+  --out run/scan
+
+# 2. Project external cross-species TE-screened host proteins onto isolated unmasked windows
+teboundaudit project \
+  --scan run/scan \
+  --proteins clean_host.faa \
+  --provenance provenance.json \
+  --miniprot miniprot \
+  --threads 12 \
+  --recheck-empty \
+  --out run/project
+
+# 3. Homology-guided cluster decomposition (+ optional isolated re-projection of off-locus competition)
+teboundaudit refine \
+  --scan run/scan \
+  --project run/project \
+  --reproject \
+  --proteins clean_host.faa \
+  --provenance provenance.json \
+  --miniprot miniprot \
+  --threads 12 \
+  --out run/refined
+
+# 4. Integrate optional RNA-seq (BAM / STAR SJ), full-length transcripts (BED12 / GFF3), and TE domains
+teboundaudit audit-evidence \
+  --scan run/refined \
+  --project run/refined \
+  --libraries libraries.tsv \
+  --domains rexdb.domtblout \
+  --workers 8 \
+  --out run/evidence
+
+# 5. Deterministic 7-class forensic triage + read-only 0444 draft proposals
+teboundaudit triage \
+  --evidence run/evidence \
+  --libraries libraries.tsv \
+  --out run/result
+
+# 6. Separate example for a synthetic benchmark with matching truth only
+teboundaudit score \
+  --truth benchmark/truth.tsv \
+  --predictions benchmark/result/audit.tsv \
+  --out benchmark/score
 ```
 
-- 归档时以原始 CDS 和 RepeatMasker 的逐碱基交集独立检查建议。若 `direct/draft_review.tsv` 标记 `HOLD_TE_OVERLAP`，先搁置，核实新增重复序列的编码和剪接证据。已封存的旧试点可用 `bash cluster/submit_direct_check.sh p2.XXXXXXXX` 另起只读核对。
-- `scan-loci --seqid Chr1` 在保留全参考文件摘要的前提下限制扫描序列。每个分片在相同扫描上执行 `project --shard-index i --shard-count n`，零基轮转分配，独立目录内保留全部原生命中和 `project_commands.jsonl`。
-- `--recheck-empty` 对完整检索且只见邻居强命中的单基因事件补做一次核心区域全库检索，单独保留窗口与 PAF。核心区只作缺失复核，不能作为边界修复投影。主窗口截流、核心区未完整检索、仍有竞争或出现目标命中均不能判无同源。
-- `audit-evidence --project project` 支持单一目录或 `project/shards.json` 中的同级分片目录。索引示例为 `{"shards":["part000","part001"]}`。合并前检查扫描摘要、查询库、分片文件、事件集合和顺序。
-- 真实模式只用 Col-0 清洗库进行 miniprot 投影。目标物种候选 CDS 翻译只供 REXdb v4.0 和 TIR v3 的 hmmsearch 使用。单独列出异常翻译、未识别域和辅助域。该试点不自动使用资产检索发现的转录组。
+### Key Input & Output Conventions
 
-## CLI
+- **TE annotations (`--te`)**: Supports RepeatMasker `.out` (preferred over classification-free `.gff`) and standard `EDTA` `.TEanno.gff3`. Default confirmed TE super-classes are `DNA`, `LTR`, `LINE`, `SINE`, `RC`, `Retroposon`, and `MITE`; `Satellite`, `Simple_repeat`, `Low_complexity`, `ARTEFACT`, and structural RNAs are excluded; uncertain (`?` / `Unknown`) classes are tracked separately without triggering artifacts.
+- **Cross-species host library (`--proteins`, `--provenance`)**: Must accompany `provenance.json`, `kept_proteins.tsv`, and `excluded_proteins.tsv` documenting an external species screened against TE domains. Self-species proteins are rejected.
+- **Multi-library RNA-seq (`--libraries`)**: Tab-delimited file with header `sample`, `bam`, `library_strand` (`unstranded`, `fr-firststrand`, or `fr-secondstrand`). Each library is deduplicated by fragment name; BAM and STAR SJ from the same reads must never be summed. Single-mode inputs also support repeatable `--bam`, `--sj`, and `--full` (`[SAMPLE=]FILE`).
+- **TE protein domains (`--domains`)**: Accepts normalized TSV (`transcript_id`, `domain`, `start_aa`, `end_aa`, `i_evalue`), `hmmsearch --domtblout`, or protein-coordinate `TEsorter` GFF3.
+- **Outputs**:
+  - `result/audit.tsv` & `result/audit.json`: 82-column event-level forensic table (see [docs/AUDIT_SCHEMA.tsv](docs/AUDIT_SCHEMA.tsv)); complex columns are JSON-encoded, missing scalars are `.` in TSV and `null` in JSON.
+  - `result/proposed_fixes.gff3`: Read-only (`0444`) structural review proposals with `draft_review` tags (`RNA_SUPPORTED_RECOVERY`, `HOLD_TE_OVERLAP`, or `REVIEW_ONLY`). Never overwrites or deletes original gene models.
+  - `result/transcript_decisions.tsv`, `result/draft_review.tsv`, `result/original_splice_conflicts.tsv`, `result/independent_split_refs.tsv`, `result/decision_trace.tsv`: Full per-isoform and per-rule audit trail.
+- **Scaling to full chromosomes**: `scan-loci --seqid <CHR>` restricts scanning while hashing the full reference; `project --shard-count N --shard-index i` supports zero-based round-robin parallel sharding across compute nodes.
 
-以下为独立新运行目录内的计算节点示例，假设已有项目快照、模拟输入和已清洗的参考库。每一级必须使用相同配置，指定不存在的输出目录。源码方式使用 Python 3.11 和 `PYTHONPATH`，安装后可用 `teboundaudit` 替代 `python -m teboundaudit`。BAM 输入还需 pysam 及来源匹配的只读索引。
+---
 
-```bash
-export PYTHONPATH="$PWD/src:$PWD"
-python -m teboundaudit scan-loci --fasta sim/events.fa --genes sim/genes.gff3 \
-  --te sim/repeats.gff3 --species 'Raphanus sativus' --assembly SYNTHETIC_BENCHMARK \
-  --sample tier1 --out scan
-python -m teboundaudit project --scan scan --proteins prep/clean_host.faa \
-  --provenance prep/provenance.json --miniprot "$HOME/BrassiTrace/tools/miniprot-0.18/miniprot" \
-  --out project
-python -m teboundaudit refine --scan scan --project project --out refined
-python -m teboundaudit audit-evidence --scan refined --project refined \
-  --sj sim/sj.tab --full sim/full.bed12 --domains sim/domains.tsv --out evidence
-python -m teboundaudit triage --evidence evidence --out result
-python -m teboundaudit score --truth sim/truth.tsv --predictions result/audit.tsv --out score
-```
+## Validation & Empirical Summary
 
-### 输入约定
+All reported metrics come from frozen configurations, archived evidence bundles, and independent verification scripts (see [docs/MASTER_EVIDENCE_INDEX.md](docs/MASTER_EVIDENCE_INDEX.md)).
 
-- `scan-loci` 解析 GFF3 的 gene → mRNA/transcript → CDS、exon、stop_codon 层级。外显子缺失时以 CDS 作为编码边界代理。异常子特征或层级问题按模型记录在 `rejected_models.tsv`，保留同一基因的其他合法转录本。非编码与窗外基因见 `excluded.tsv`。RepeatMasker 建议用带 class/family 的 .out。仅标 dispersed_repeat 且没有分类信息的 GFF 不提供肯定 TE 证据。
-- `project` 只接收独立物种、通过筛查的库。参见 `prep/provenance.json` 及其同目录下的 `kept_proteins.tsv`、`excluded_proteins.tsv`。加载时校验来源声明、清单和蛋白序列摘要。人仍须核实物种与原始来源。审计目标自己的蛋白不得作为查询。每个事件分别对全库进行隔离窗口 miniprot 投影，保留 `project/raw/*.gff3.gz` 的 ##PAF、GFF3 和未命中 ID。
-- `refine` 在投影后逐边审核相邻基因，输出 `edges.tsv`、`lineage.tsv`、`hit_lineage.tsv` 和子窗口。将 `--scan` 与 `--project` 一起指向 `refined`，下游即按子事件分诊。原始投影及父窗口仍可追溯。
-- 对多份 BAM，推荐 `audit-evidence --libraries strand/libraries.tsv --workers 10`，表头依次为 `sample`、`bam`、`library_strand`，分隔符为制表符。该模式排斥同时输入 `--bam` 与 `--sj`。在 `triage` 再传同一份 `--libraries` 可显式校验文库表与证据阶段一致。未传表时按证据阶段记录的 BAM 和链向复核。单一建库方案可用 `--bam sample=path --library-strand fr-firststrand`。支持 `unstranded`、`fr-firststrand`、`fr-secondstrand`。未给定模式时读配置，默认无链特异性。样本统计见 `sample_support.tsv` 和 `junctions.tsv`。
-- `audit-evidence` 的 `--sj`、`--full`、`--bam`、`--domains` 可以省略或重复。转录资料可指定 `sample=path`，例如 `--sj root=root.SJ.out.tab --full root=root.bed12`。默认均归入同一样本，不能把不同组织的证据混算。BED12 或 GFF3 的分子 ID 必须独立，不可用预测模型代替。BAM 按建库方向、XS、比对质量和多重比对标签筛选，同一读名在同一接头或边界只计一次。读段方向与覆盖可测性须事先核验。该版本接收已比对证据，未在 CLI 内处理原始转录本 FASTQ。
-- 标准化 TE 域表为制表符分隔，表头依次为 `transcript_id domain start_aa end_aa i_evalue`，氨基酸坐标 1 基闭区间。也可用 hmmsearch domtblout 和有坐标的 TEsorter 蛋白域 GFF3。无坐标的分类或属性只作线索。
-- 仅同源模式不传上述证据。全模型高 TE 重叠和强宿主保守共存优先保护。域缺失时不得报纯 TE。单个全长分子缺少独立接头支持时保留 weak_positive，禁止清除。
-- `triage` 的 `audit.tsv` 使用标准 TSV 引号转义，复杂字段为 JSON。建议用 `csv.DictReader(..., delimiter="\t")` 解析后再解码数组。`.` 表示缺失。逐转录本和跨基因组合的结论见 `transcript_decisions.tsv`。互斥的明确标签触发 `isoform_conflict`，证据不足保留具体弃权原因，保护和弱阳性否决所有清除。独立 `proposed_fixes.gff3` 权限为 0444，绝不原位替换或删除输入。
-- 在 `draft_review.tsv`、`audit.tsv` 和只读草案检查 `draft_review`。新加 CDS 与明确 TE 相交时默认 `HOLD_TE_OVERLAP`。符合条件的恢复或裂分草案标记 `RNA_SUPPORTED_RECOVERY`，仍需人工审阅。有第三种竞争接头的样本不能为该方案提供升级依据。若其他样本达标但存在真冲突，表中独立记录审查状态，保护弃权且不写出 GFF3。仅移除共享辅助域对分诊的影响，原始辅助命中可查 `review_auxiliary.tsv`。
-- `score` 的真值表只用于 Tier 1 评估，包含 `event_id scenario template_id expected_label expected_reason_code gene_ids seqid`。额外、重复、缺失或分簇不符都会记录为完整性错误。没有外部真值的真实位点不运行此评分器。
+### 1. Tier 1 Controlled Mechanistic Synthetic Benchmarks (`SYNTHETIC_BENCHMARK`)
 
-## 可复算性和适用范围
+Evaluated across three independent 12-scenario cohorts (`120` events each; `40` expected abstentions per cohort, `10` source multi-exon *Raphanus* host templates paired with the full `27,307`-protein TE-screened `Col-0` query library via isolated `miniprot` projections; `154` unit tests passing at rc1):
 
-各阶段的 `PARAMETERS.json`、`INPUT_MANIFEST.tsv` 和 `SHA256SUMS.txt` 独立保存。归档内保留了运行当时的源码与配置。评分器可不依赖软件包单独执行。证据包含完整的去留清单和查询序列，应按原数据来源的许可条件使用。已验证按染色体扫描和分片投影。超多转录本组合、超大染色体以及其他组装的内存和运行时间仍需分别评估。
+| Cohort (Cross-Genus Pairing aa Identity) | Accuracy | False-Purge (06+12) | False-Artifact (07+08) | Tandem False-Split (08) | Unexpected Abstention (01–08) | Homology-Only Genuine TE Exonization (06) |
+| :--- | ---: | ---: | ---: | ---: | ---: | :--- |
+| **Main** (98.2%–99.4%) | **120/120** (100.0%) | **0/20** (0–16.1%) | **0/20** (0–16.1%) | **0/10** (0–27.8%) | **0/80** (0.0%) | **10/10** safely abstained (0 purged) |
+| **Divergence 1** (80.6%–89.7%) | **118/120** (98.3%) | **0/20** (0–16.1%) | **0/20** (0–16.1%) | **0/10** (0–27.8%) | **2/80** (2.5%) | **10/10** safely abstained (0 purged) |
+| **Independent Holdout** (82.5%–89.3%) | **116/120** (96.7%) | **0/20** (0–16.1%) | **0/20** (0–16.1%) | **0/10** (0–27.8%) | **4/80** (5.0%) | **10/10** safely abstained (0 purged) |
+| *Naive ≥10% CDS-TE filter (Main / Holdout)* | *Binary only* | *18/20 (90%) in each* | *NA* | *NA* | *NA* | *NA* |
+| *Naive rule baseline (Main / Holdout)* | *50/120 (41.7%)* | *20/20 (100%)* | *10/20 (50%)* | *10/10 (100%)* | *0/80* | *NA* |
+
+The first three rows use rc1 full-evidence decisions. Homology-only controls and baseline rows come from the original cohort archives. Scenario 06 was flagged for removal in 8/10 cases by the coordinate rule and 10/10 by the naive seven-class rule in both the main and holdout cohorts.
+
+*95% intervals are event-level Wilson CIs; synthetic TE/transcript/domain perturbations and small redline denominators do not establish zero real-world false-purge risk.*
+
+### 2. Full-Genome Real Plant Audits (Zero Threshold Tuning Across Genera & TE Annotators)
+
+| Genome Audit | Scope & Assets | Formal Events / Unique Gene Ownership | Key Forensic Findings vs. Naive ≥10% CDS-TE Filter |
+| :--- | :--- | :--- | :--- |
+| ***Raphanus sativus* `NAU-RG` T2T** (9 chromosomes, 469.97 Mb; a5 A/B, a6 B, rc1 check of 8 splits) | `LB_final.evm.gff3` + `RepeatMasker .out` + 27,307 cleaned `Col-0` proteins + REXdb HMMs + **13 full RNA-seq BAMs** (297.3M read pairs; 12 `fr-firststrand` + 1 `unstranded`) | **46,718** events / **54,221/54,221** genes uniquely owned; **9,248/9,248** independent BAM CIGAR checks passed across 32 sampled events and 13 libraries at a5 | • **220** RNA-supported `GENUINE_TE_EXONIZATION` candidates (208 strand-specific; 7 lineage-specific, 196 conserved/ancient, 17 supported coding): naive 10% filter flags **41/220 (18.64%)**, incl. 3/7 lineage-specific (`Chr1.g522`, `Chr2.g3278`, `Chr2.g2214`).<br>• **39** `RNA_SUPPORTED_RECOVERY` candidates (35 truncated, 4 split; 27 exported after original-splice/conflict vetoes, e.g. `Chr5.g5481/g5482`, `Chr1.g3866`, `Chr1.g1037`, `Chr9.g4636` all 13/13 samples): **39/39 missed** by naive filter.<br>• **1** formal `PURE_TE_MISANNOTATED_AS_GENE` (`Chr9.g1304`: 81.45% LINE/L1 + 272 aa `LINE-RT`) + **65** partial-masked non-GAG catalytic-domain manual review candidates. |
+| ***Arabidopsis thaliana* `Col-0` TAIR10** (5 nuclear chromosomes, 119.15 Mb; `v0.1.0-rc1` homology+domain A-group) | Ensembl Plants 63 multi-isoform GFF3 (18,126 formal transcripts) + de novo **`EDTA 2.0.1` GFF3** (25,965/25,965 features incl. 956 `MITE/*`) + 53,625 cleaned `NAU-RG` proteins + REXdb HMMs | **10,205** events / **27,420/27,420** nuclear coding genes uniquely owned; **480,640,875** query×window checks (0 missing/capped) | • Multi-isoform stability: **74.28%** (2,873/3,868) stable; only **2.61%** (101) true `isoform_conflict`.<br>• Naive 10% EDTA filter flags 1,469 events (1,493 genes), of which **365 strongly conserved host genes (24.45%)** — incl. `RPS18C` (98.68% aa id), `RPL12-A` (85.42%), `UNE12` (80.86%) — are explicitly protected.<br>• `reference_chimera_or_split_conflict` withheld a proposed merge of `MOS1/NBR1` (`AT4G24680/AT4G24690`) using independent radish references `Chr2.t4982` + `Chr2.t4983`.<br>• 16 of 22 `FRS`/`MUSTANG` landmarks matched. Only `FHY3`, `FRS10` and `FRS11` entered the audit. All three received ordinary abstentions with no proposed deletion or explicit guard. |
+
+*Scope note: Real-genome audits do not have independent ground-truth labels, and the `Col-0` audit uses homology and domain evidence without `Col-0` RNA-seq. Reported counts quantify evidence-supported candidates and rule contrasts rather than verified biological error rates.*
+
+---
+
+## Documentation & Reproducibility
+
+- [Master Evidence Index](docs/MASTER_EVIDENCE_INDEX.md) & [Master SHA-256 Manifest](docs/MASTER_SHA256SUMS.txt)
+- [Frozen Default Thresholds](config/defaults.toml) & [82-Column Output Schema](docs/AUDIT_SCHEMA.tsv)
+- [Architecture & Triage Specification](docs/PHASE1_DESIGN.md)
+- Milestone Reports: [Phase 0](docs/PHASE0.md) · [Phase 1](docs/PHASE1_RESULTS.md) · [Phase 1.5](docs/PHASE15_RESULTS.md) · [Phase 2C (`NAU-RG` 9 Chr)](docs/PHASE2C_RESULTS.md) · [v0.1.0a6 (Original-Splice Veto)](docs/A6_RESULTS.md) · [Phase 3B (`Col-0` 5 Chr)](docs/PHASE3B_RESULTS.md)
+- [Historical Cluster Replay Notes](docs/CLUSTER_REPLAY.md) · [Changelog](CHANGELOG.md)
+
+---
+
+## Citation & License
+
+TEBoundAudit is released under the [MIT License](LICENSE). If you use TEBoundAudit in your research, please cite this repository using [CITATION.cff](CITATION.cff).

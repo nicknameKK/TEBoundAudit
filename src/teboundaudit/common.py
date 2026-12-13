@@ -4,14 +4,19 @@ import gzip
 import hashlib
 import json
 import os
+import platform
 from pathlib import Path
 import sys
 import time
 import tomllib
 from urllib.parse import unquote
 
-ROOT = Path(__file__).resolve().parents[2]
-DATA = ROOT if (ROOT / "config/defaults.toml").is_file() else Path(sys.prefix) / "share/teboundaudit"
+_package = Path(__file__).resolve().parent
+# Wheels carry the two resources beside the Python modules. A source checkout
+# uses the same files directly, without resolving against the caller's cwd.
+DATA = _package
+if _package.parent.name == "src" and not (_package / "config/defaults.toml").is_file():
+    DATA = _package.parent.parent
 
 
 def digest(path):
@@ -82,11 +87,11 @@ class Stage:
     def __init__(self, args):
         self.out = Path(args.out).resolve()
         self.cfg_path = Path(args.config).resolve()
-        self.cfg = tomllib.loads(self.cfg_path.read_text())
+        self.cfg = tomllib.loads(self.cfg_path.read_text(encoding="utf-8"))
         self.hash = digest(self.cfg_path)
         self.params = dict(argv=sys.argv, options=vars(args), started=time.time(), config=self.cfg,
                            config_sha256=self.hash, commands=[], job_id=os.getenv("LSB_JOBID"),
-                           host=os.uname().nodename, source_sha256={x.name: digest(x) for x in
+                           host=platform.node(), source_sha256={x.name: digest(x) for x in
                            sorted(Path(__file__).parent.glob("*.py"))})
         self.files = {}
         self.out.mkdir(parents=True, exist_ok=False)

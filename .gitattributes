@@ -1,0 +1,9 @@
+# Keep frozen text assets and executable scripts byte-stable on checkout.
+*.toml text eol=lf
+*.tsv text eol=lf
+*.sha256 text eol=lf
+*.txt text eol=lf
+*.sh text eol=lf
+*.lsf text eol=lf
+*.py text eol=lf
+*.json text eol=lf

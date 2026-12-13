@@ -144,7 +144,7 @@ class Guard(TestCase):
     def test_legacy_evidence_not_silently_accepted(self):
         with TemporaryDirectory() as folder:
             root=Path(folder)
-            old=DATA/"config/a6_defaults.toml"
+            old=Path(__file__).resolve().parents[1]/"config/a6_defaults.toml"
             prior=tomllib.loads(old.read_text())
             dump(root/"PARAMETERS.json",dict(config_sha256=digest(old),config=prior))
             dump(root/"evidence.json",[])

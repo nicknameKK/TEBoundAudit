@@ -1,0 +1,9 @@
+include README_CN.md CHANGELOG.md CITATION.cff
+include config/*.sha256 config/*.toml
+recursive-include tests *.py
+recursive-include cluster *.py *.sh *.lsf *.tsv
+recursive-include benchmarks *.py
+include docs/*.tsv
+include docs/MASTER_EVIDENCE_INDEX.md docs/MASTER_SHA256SUMS.txt docs/CLUSTER_REPLAY.md
+include docs/PHASE*.md docs/A*_RESULTS.md
+recursive-include examples/quickstart *.md *.py *.sh *.json
