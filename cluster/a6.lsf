@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_a6_B
+#BSUB -n 12
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+set -eo pipefail
+umask 027
+cd "${LS_SUBCWD:?}"
+source "$HOME/anaconda3/etc/profile.d/conda.sh"
+conda activate "$HOME/anaconda3/envs/liftoff_lb"
+set -u
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src:$PWD" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+
+[[ "$LSB_DJOB_NUMPROC" == 12 ]]
+sha256sum --quiet -c config/*FREEZE.sha256
+sha256sum src/teboundaudit/*.py config/defaults.toml docs/AUDIT_SCHEMA.tsv tests/*.py cluster/{a6_regress.py,a6_regress.sh,a6_gate.lsf} pyproject.toml > FROZEN.sha256
+root=/gss1/home/radishlab6014/workstation/TEBoundAudit/runs
+gate="$root/$(cat GATE)"
+prior="$root/a5.5Zr0SRl6"
+review="$root/a5.5Zr0SRl6.review.488599"
+cmp FROZEN.sha256 "$gate/FROZEN.sha256"
+(cd "$gate"; sha256sum --quiet -c PASS.sha256)
+(cd "$gate/regression"; sha256sum --quiet -c SHA256SUMS.txt)
+sha256sum cluster/{a6*.py,a6.lsf,a5_merge.py} > REPLAY.sha256
+python -u cluster/a6_replay.py "$PWD" "$prior" "$review" | tee replay.log
+python -u cluster/a6_merge.py "$PWD" "$prior" | tee merge.log
+python -u cluster/a6_compare.py "$PWD" "$prior" | tee compare.log
+sha256sum --quiet -c FROZEN.sha256 REPLAY.sha256
+for d in replay genome comparison; do (cd "$d"; sha256sum --quiet -c SHA256SUMS.txt); done
+sha256sum FROZEN.sha256 REPLAY.sha256 {replay,comparison,genome}/SHA256SUMS.txt > PASS.sha256
