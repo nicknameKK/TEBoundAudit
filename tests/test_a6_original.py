@@ -122,7 +122,8 @@ class OriginalProtection(unittest.TestCase):
             dump(root/"PARAMETERS.json",prior)
             dump(root/"evidence.json",[])
             (root/"SHA256SUMS.txt").write_text(digest(root/"evidence.json")+"  evidence.json\n")
-            st = Stage(argparse.Namespace(out=root/"out",config=DATA/"config/defaults.toml"))
+            # Preserve the a6 compatibility check under its archived config.
+            st = Stage(argparse.Namespace(out=root/"out",config=DATA/"config/a6_defaults.toml"))
             self.assertEqual(st.previous(root,"evidence.json"),[])
             st.cfg["transcript"]["min_alt_junction_ratio"]=0.09
             with self.assertRaisesRegex(ValueError,"configuration"):

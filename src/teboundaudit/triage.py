@@ -255,13 +255,71 @@ def recovery_candidate(obj,cfg):
     return None,None
 
 
-def annotate_review(obj,res,draft,handles,cfg,splice_rows=None,sj_samples=None):
+CHIMERA = "reference_chimera_or_split_conflict"
+REF_COLUMNS = ["event_id","context_index","gene_id","transcript_id","bridge_ref","ref","hit_id",
+               "identity","qcov_on_member","model_cds_coverage","complete","fs","ptc","blocked"]
+
+
+def bridge_molecules(obj, candidate, full_samples, cfg):
+    """Require distinct full-length molecules spanning the entire projected CDS chain."""
+    from .support import _covers
+    f = obj["f"]
+    key = f["seqid"],f["strand"]
+    return {name:sorted(ident for ident,chain in sample.full.get(key,{}).items()
+                        if _covers(chain,candidate["cds"]))
+            for name,sample in (full_samples or {}).items()}
+
+
+def review_split_refs(obj,res,candidate,rows,cfg,flags,samples,full_samples,ref_rows):
+    """Evaluate the veto after structural consensus and same-sample RNA review.
+
+    Do not suppress a structural candidate in the RNA-blind pass. Even one
+    decomposable isoform combination can veto an otherwise unanimous merge.
+    """
+    groups = [(i,g["independent_split_refs"]) for i,g in enumerate([obj,*obj.get("alternatives",[])])
+              if g.get("independent_split_refs")]
+    if not groups:
+        return
+    flags.append("independent_split_refs")
+    for _,group in groups:
+        flags.append("independent_split_refs:"+",".join(r["ref"] for r in group))
+    # Pre-existing review required added TE bases for an RNA upgrade. A
+    # fully intronic split can also be confirmed by the same strict reads
+    # or full molecules, but only for a novel splice across each boundary.
+    if candidate and obj["f"].get("recovery_candidate")==SPLIT and res["label"]==SPLIT:
+        old = {tuple(j) for m in obj["models"] for j in gaps(m["cds"])}
+        novel = {tuple(j) for j in gaps(candidate["cds"])} - old
+        between = gaps(sorted(obj["member_ranges"]))
+        spans = (len(between)==len(obj["f"]["gene_ids"])-1 and
+                 all(any(a<r and b>l for a,b in novel) for l,r in between))
+        if spans:
+            samples.update({r["sample"]:r["library_strand"] for r in rows if r["supported"]})
+            for name,ids in bridge_molecules(obj,candidate,full_samples,cfg).items():
+                if len(ids)>=cfg["min_full_length_molecules"]:
+                    samples[name] = "full_length"
+                    flags.append("full_bridge_molecules:"+name+":"+str(len(ids)))
+            if samples:
+                res.update(draft_review="RNA_SUPPORTED_RECOVERY",draft_rna_samples=sorted(samples))
+                if "HOLD_TE_OVERLAP" in flags:
+                    flags.remove("HOLD_TE_OVERLAP")
+    blocked = res["label"]==SPLIT and res.get("draft_review")!="RNA_SUPPORTED_RECOVERY"
+    if blocked:
+        flags.append(CHIMERA)
+        res.update(label=ABSTAIN,reason_code=CHIMERA,mechanism_tag=None,protected=True,fix_id=None)
+    if ref_rows is not None:
+        for index,group in groups:
+            ref_rows.extend(dict(event_id=obj["f"]["event_id"],context_index=index,**m,blocked=blocked)
+                            for m in group)
+
+
+def annotate_review(obj,res,draft,handles,cfg,splice_rows=None,sj_samples=None,full_samples=None,ref_rows=None):
     """Report RNA support independently of whether a protected GFF can be emitted."""
     res.update(split_subtype=None, draft_added_bp=None, draft_lost_bp=None,
                draft_added_te_bp=None, draft_added_te_intervals0=None,
                draft_te_in_intron_bp=None, draft_review=None, draft_rna_samples=None)
     flags = list(res["evidence_flags"])
     conflicts = {s for m in obj["models"] for s in m.get("third_conflict_samples",[])}
+    split_call = res['label']==SPLIT
     write = eligible_draft(obj,res,draft,cfg)
     candidate = draft if write else obj.get("structural_draft")
     samples, rows = {}, []
@@ -298,6 +356,10 @@ def annotate_review(obj,res,draft,handles,cfg,splice_rows=None,sj_samples=None):
         if any(t["alt_reads"]>=cfg["transcript"]["min_unique_reads_per_junction"]
                and not t["conflict"] and t["scope"]=="third" for r in rows for t in r["third_junctions"]):
             flags.append("minor_third_splice")
+    if split_call:
+        review_split_refs(obj,res,candidate if write else None,rows,cfg["transcript"],flags,samples,full_samples,ref_rows)
+        if res["label"] != SPLIT:
+            write = False
     if conflicts:
         flags.append("third_splice_competition")
     if res["label"]==TRUE:
@@ -350,7 +412,7 @@ def triage(args,st):
     st.record(DATA/"docs/AUDIT_SCHEMA.tsv")
     output, trace, transcripts = [], [], []
     path = st.out/"proposed_fixes.gff3"
-    draft_rows, splice_rows = [], []
+    draft_rows, splice_rows, ref_rows = [], [], []
     with ExitStack() as stack:
         out = stack.enter_context(path.open("x"))
         handles = []
@@ -383,12 +445,23 @@ def triage(args,st):
                 handles.append((sample,stack.enter_context(pysam.AlignmentFile(str(bam),"rb",require_index=True)),mode))
         sj = independent_sj(sources.get("sj",[]),{s for s,_,_ in handles},prior,st)
         sj_samples = stack.enter_context(Support(st.cfg,sj=sj)).samples if sj else {}
+        full_inputs = sources.get("full",[])
+        for spec in full_inputs:
+            source = Path(spec.split("=",1)[-1]).resolve(strict=True)
+            st.record(source)
+            if prior.get(str(source)) != st.files[source]["sha256"]:
+                raise ValueError("Split review requires the original full-length molecules")
+        full_samples = stack.enter_context(Support(st.cfg,full=full_inputs)).samples if full_inputs else {}
         print("##gff-version 3",file=out)
         for obj in data:
             f = obj["f"]
             start = len(transcripts)
             res,draft = decide(obj,st.cfg,transcripts)
-            writable,rows = annotate_review(obj,res,draft,handles,st.cfg,splice_rows,sj_samples)
+            writable,rows = annotate_review(obj,res,draft,handles,st.cfg,splice_rows,sj_samples,full_samples,ref_rows)
+            if res["reason_code"] == CHIMERA:
+                for t in transcripts[start:]:
+                    t.update(label=ABSTAIN,reason_code=CHIMERA,mechanism_tag=None,protected=True,
+                             fix_id=None,draft_hit=None,evidence_flags=res["evidence_flags"])
             if "original_splice_veto" in res["evidence_flags"]:
                 for t in transcripts[start:]:
                     t.update(label=ABSTAIN,reason_code=res["reason_code"],mechanism_tag=None,
@@ -410,6 +483,7 @@ def triage(args,st):
     table(st.out/"decision_trace.tsv",trace)
     table(st.out/"transcript_decisions.tsv",transcripts)
     table(st.out/"draft_support.tsv",draft_rows)
+    table(st.out/"independent_split_refs.tsv",ref_rows,REF_COLUMNS)
     table(st.out/"original_splice_conflicts.tsv",splice_rows,
           ["event_id","sample","start0","end0","orig_reads","min_novel_reads","ratio","conflict"])
     table(st.out/"draft_review.tsv",[r for r in output if r.get("draft_review")],

@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_rcgate
+#BSUB -n 12
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+set -eo pipefail
+umask 027
+cd "${LS_SUBCWD:?}"
+source "$HOME/anaconda3/etc/profile.d/conda.sh"
+conda activate "$HOME/anaconda3/envs/liftoff_lb"
+set -u
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src:$PWD" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+
+sha256sum --quiet -c config/*FREEZE.sha256 FROZEN.sha256
+
+[[ "$LSB_DJOB_NUMPROC" == 12 ]]
+python -m unittest discover -s tests -v > tests.log 2>&1 || { tail -n 52 tests.log; exit 1; }
+tail -n 4 tests.log
+base=/gss1/home/radishlab6014/workstation/TEBoundAudit/runs
+e="$base/p3edta.Z2HJ8QiP"
+(cd "$e"; sha256sum --quiet -c PASS.sha256)
+echo 'a8a206755f61432eaa7f5046528729c0c1f375513c1a416efe8b1b61a2a315b4  '"$e/Col-0.EDTA.TEanno.gff3" | sha256sum --quiet -c -
+python cluster/rc_edta_check.py "$e/genome/Col-0.fa" "$e/Col-0.EDTA.TEanno.gff3" genome_qc > edta_qc.log 2>&1 || { tail -n 10 edta_qc.log; exit 1; }
+python - <<'PY'
+import json
+q=json.load(open("genome_qc/summary.json"))
+assert q["status"]=="PASS" and q["suitable_for_audit"] and q["confirmed_rows"]==q["rows"]==q["matched_rows"]==25965 and q["confirmed_union_bp"]==17066142 and not q["classification_fallback_rows"]
+PY
+bash cluster/rc_regress.sh > regress.log 2>&1 || { tail -n 15 regress.log; exit 1; }
+cat regression/summary.tsv
+sha256sum --quiet -c FROZEN.sha256
+sha256sum tests.log FROZEN.sha256 genome_qc/SHA256SUMS.txt regression/{summary.tsv,SHA256SUMS.txt} > PASS.sha256

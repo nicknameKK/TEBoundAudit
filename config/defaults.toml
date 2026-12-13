@@ -24,7 +24,7 @@ collapse_isoforms = false
 
 [repeats]
 # Match the exact super-class before the first slash. Uncertain classes stay separate.
-include_classes = ["DNA", "LTR", "LINE", "SINE", "RC", "Retroposon"]
+include_classes = ["DNA", "LTR", "LINE", "SINE", "RC", "Retroposon", "MITE"]
 exclude_classes = ["Satellite", "Simple_repeat", "Low_complexity", "ARTEFACT", "rRNA", "snRNA", "tRNA", "scRNA"]
 unresolved_class_policy = "record_only"
 uncertain_marker = "?"

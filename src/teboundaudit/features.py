@@ -89,6 +89,45 @@ def paralog_conflict(hits, models, cfg):
     return []
 
 
+def independent_split_refs(reps, hits, bridge, cfg):
+    """One strong non-bridging protein per member, in transcription order.
+
+    The hits are trusted same-strand alignments. Count distinct reference
+    proteins, not alignments. A reference with anchors on multiple members
+    anywhere in this context cannot act as an independent witness.
+    """
+    if not bridge or len(reps) < 2:
+        return []
+    c = cfg["homology"]
+    owners = {}
+    candidates = [[] for _ in reps]
+    for h in hits:
+        ref = h["ref"]
+        if ref == bridge["ref"] or h["identity"] < c["min_aa_identity"]:
+            continue
+        for i,m in enumerate(reps):
+            aa = length(union(h["segments"][m["tid"]]))
+            if aa < c["min_anchor_aa"]:
+                continue
+            owners.setdefault(ref,set()).add(i)
+            if h["fs"] != 0 or h["ptc"] != 0:
+                continue
+            qcov = aa / h["L"]
+            mcov = on_model(h,m) / length(m["cds"])
+            if qcov >= c["strong_query_fraction"] and mcov >= c["strong_model_fraction"]:
+                candidates[i].append(dict(gene_id=m["gid"], transcript_id=m["tid"],
+                    bridge_ref=bridge["ref"], ref=ref, hit_id=h["hit_id"], identity=h["identity"],
+                    qcov_on_member=qcov, model_cds_coverage=mcov, complete=h["complete"],
+                    fs=h["fs"], ptc=h["ptc"]))
+    chosen = []
+    for group in candidates:
+        witness = next((r for r in group if len(owners[r["ref"]]) == 1), None)
+        if witness is None:
+            return []
+        chosen.append(witness)
+    return chosen
+
+
 def model_order(m, cfg):
     """Choose a display representative, never a shortcut for isoform decisions."""
     return (hit_order(m["best"], cfg) if m["best"] else (),
@@ -145,6 +184,7 @@ def select_context(reps, hits, cfg, projection_status, off_locus):
               projection_ids=list(selected),query_length_aa=[h["L"] for h in selected.values()],
               aa_identity=[h["identity"] for h in selected.values()],single_projection_bridge=bool(bridge))
     return dict(member_tids=tids, f=sm, bridge=bridge, bridge_ok=valid_hit(bridge,cfg),
+                independent_split_refs=independent_split_refs(reps,hits,bridge,cfg),
                 tandem=tandem, rival_pair=rivals, distinct=separate, any_host=any_host,
                 competing=any(m["competing"] for m in reps)), list(selected.values())
 
