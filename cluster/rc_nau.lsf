@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_rcnau
+#BSUB -n 12
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+set -eo pipefail
+umask 027
+cd "${LS_SUBCWD:?}"
+source "$HOME/anaconda3/etc/profile.d/conda.sh"
+conda activate "$HOME/anaconda3/envs/liftoff_lb"
+set -u
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src:$PWD" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+
+sha256sum --quiet -c config/*FREEZE.sha256 FROZEN.sha256
+
+python -u cluster/rc_nau.py
+(cd nau; sha256sum --quiet -c SHA256SUMS.txt)
+sha256sum --quiet -c FROZEN.sha256
+sha256sum FROZEN.sha256 nau/SHA256SUMS.txt > PASS.sha256
