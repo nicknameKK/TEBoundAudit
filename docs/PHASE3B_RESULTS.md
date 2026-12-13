@@ -135,3 +135,19 @@
 - `genome/by_chromosome.tsv` 与 `genome/reasons_by_chromosome.tsv` 用于按染色体重算。`genome/topics/coordinate_baseline.tsv` 为逐事件基线。单个事件可以含多个基因和多个转录本。
 - 在解包后 `review/` 中用 Python 3.11+ 运行 `python cluster/rc_verify.py .`，脚本核对总清单、EDTA 区间、事件归属、保护、CDS 重叠、基线、合并结果和 GFF3。核验结果在包根目录 `RECHECK.json`。主清单为 `review/SHA256SUMS.txt`。各阶段的 SOURCE_SHA256SUMS.txt 描述原集群文件，含未回传的大型中间文件。
 - 精简包提供查询库、EDTA GFF3、输入散列、逐事件结果和原始证据索引。离线复核使用存档宿主及域指标。重跑实际投影、HMM 检索或 NAU-RG RNA 复核仍需原始输入和计算环境。
+
+## 7　回传索引与最终校验
+
+本节在回传核验后追加于包外文档。封包使用版本 `aa72835dfbcbebbafda28ed465573da2f55a57ad`，LSF 作业 489066。包内原始报告与本文第 1–6 节对应。集群离线复算通过，本地复验归档与清单内全部 1,059 项文件，均一致。
+
+| 核验项 | SHA-256 |
+|---|---|
+| [精简包，530,892,064 字节](../runs/rcseal.CcMu4CSy/rcseal.CcMu4CSy.tar.gz) | `c072a2cb0029d895ed21ed480f442a85a461570aa00236b6d6f1c5ef64660caa` |
+| [逐文件清单](../runs/rcseal.CcMu4CSy/review/SHA256SUMS.txt) | `afa1a13e1cb0de3d07a6c1ab18f6be27b49668e3e92f54554749a76c8e231c4e` |
+| [封包原报告](../runs/rcseal.CcMu4CSy/review/REPORT.md) | `a2cc6e12ac3353582bf9fa856e1ad9b1140ba763435418fa399ae0143ea13d90` |
+| [正式审计表](../runs/rcseal.CcMu4CSy/review/genome/A/audit.tsv) | `e76ef0ba6cf6db3041941dab216b1a40752256ba588a37268b607a4fff633671` |
+
+- **核验依据**　[归档散列](../runs/rcseal.CcMu4CSy/ARCHIVE.sha256) · [离线复算](../runs/rcseal.CcMu4CSy/RECHECK.json) · [LSF 资源表](../runs/rcseal.CcMu4CSy/review/resources.tsv) · [原始投影核查](../runs/rcseal.CcMu4CSy/review/raw_summary.tsv)
+- **回归证据**　[三组基准](../runs/rcseal.CcMu4CSy/review/gate/regression/summary.tsv) · [NAU-RG 裂分复核](../runs/rcseal.CcMu4CSy/review/nau/splits.tsv) · [逐样本证据](../runs/rcseal.CcMu4CSy/review/nau/draft_support.tsv)
+- **分母与对照**　[基因归属](../runs/rcseal.CcMu4CSy/review/genome/gene_ownership.tsv) · [分染色体结果](../runs/rcseal.CcMu4CSy/review/genome/by_chromosome.tsv) · [弃权原因](../runs/rcseal.CcMu4CSy/review/genome/reasons_by_chromosome.tsv) · [朴素过滤基线](../runs/rcseal.CcMu4CSy/review/genome/topics/coordinate_baseline.tsv) · [MITE 增量](../runs/rcseal.CcMu4CSy/review/details/mite_contribution.tsv)
+- **位点复核**　[独立参考](../runs/rcseal.CcMu4CSy/review/genome/A/independent_split_refs.tsv) · [受保护基因](../runs/rcseal.CcMu4CSy/review/details/guard_genes.tsv) · [面板](../runs/rcseal.CcMu4CSy/review/panel/landmarks.tsv) · [重点事件](../runs/rcseal.CcMu4CSy/review/details/focused_events.tsv) · [草案导出依据](../runs/rcseal.CcMu4CSy/review/diagnostics/export_decisions.tsv) · [只读草案](../runs/rcseal.CcMu4CSy/review/genome/A/proposed_fixes.gff3)
