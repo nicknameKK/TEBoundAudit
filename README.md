@@ -1,6 +1,6 @@
 # TEBoundAudit
 
-**0.1.0a5 · NAU-RG 全基因组只读审计**　植物高重复基因组已有 GFF3 编码边界的只读审计 CLI。输入为未屏蔽 DNA、基因模型、TE 注释、跨物种非 TE 宿主蛋白，以及可选的独立转录和结构域证据。所有结构建议均需人工复核。Phase 2C 对照覆盖 NAU-RG 全部九条染色体和 13 份 RNA-seq BAM。Tier 2 真实位点独立真值验证仍待开展。仓库尚未公开发布。
+**0.1.0a6 · NAU-RG 全基因组只读审计**　植物高重复基因组已有 GFF3 编码边界的只读审计 CLI。输入为未屏蔽 DNA、基因模型、TE 注释、跨物种非 TE 宿主蛋白，以及可选的独立转录和结构域证据。所有结构建议均需人工复核。Phase 2C 对照覆盖 NAU-RG 全部九条染色体和 13 份 RNA-seq BAM。Tier 2 真实位点独立真值验证仍待开展。仓库尚未公开发布。
 
 - [Phase 0 数据和环境](docs/PHASE0.md)
 - [冻结设计](docs/PHASE1_DESIGN.md) · [运行参数](config/defaults.toml) · [82 列字典](docs/AUDIT_SCHEMA.tsv)
@@ -11,7 +11,17 @@
 
 - [v0.1.0a5 全基因组报告与证据索引](docs/PHASE2C_RESULTS.md)
 
-## v0.1.0a5 全基因组审计
+- [v0.1.0a6 原接头安全复测](docs/A6_RESULTS.md) · [Phase 3 工具快检与备选方案](docs/PHASE3_PLAN.md)
+
+## v0.1.0a6 原接头保护
+
+只要一个样本中被替换的任一原接头有至少 3 个合格片段，且该接头读数占它与同一样本最弱必需新接头读数之和的至少 10%，截断或裂分恢复候选即以 `homology_transcript_conflict` 保护性弃权。没有必需新接头时按新接头支持为零处理。只统计真实基因内接头。分样本使用 BAM 或独立的规范 STAR SJ，BAM 优先，同一文库不叠加。单靠 SJ 无法确认同外显子跨界或整段覆盖。
+
+`original_splice_conflicts.tsv` 逐条列出达到绝对读数门槛的原接头，坐标为 0 起点半开区间。低于相对门槛时保留 `competing_original_splice`，不因本规则阻断。达到门槛时另记 `original_splice_veto`，并清空 `fix_id`。草案支持状态保留作审计证据，只有实际写入只读 GFF3 的记录才属于导出集合。冻结配置见 `config/A6_FREEZE.sha256`。
+
+## v0.1.0a5 全基因组审计（历史版本）
+
+以下 a5 命令仅适用于 Phase 2C 封存快照。
 
 沿用 a4 冻结的七类标签、全部配置和字段顺序。`mechanism_tag` 仅细分受保护的 `GENUINE_TE_EXONIZATION`。只用同链且通过宿主身份、查询覆盖及 CDS 锚定过滤的命中。代表转录本的 `suspect_host_coverage` ≤0.10 为 `lineage_specific_te_exonization`，≥0.50 为 `conserved_host_or_ancient_te_exon`。覆盖缺失或位于中间区间时为 `supported_coding_exon`。没有可信宿主命中时主表覆盖为 `.`，与可信投影下的零覆盖分开。多异构体的逐条标签见 `transcript_decisions.tsv`。
 
