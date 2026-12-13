@@ -85,6 +85,14 @@ def main(run):
     for target in [*targets,run]:
         check(digest(target/"FROZEN.sha256")==digest(Path("FROZEN.sha256")),"frozen snapshot mismatch")
         resources.append(joblog(target))
+    diag=ROOT/"rcreview.Y66BgNzq"
+    verify(diag,"PASS.sha256")
+    verify(diag/"diagnostics")
+    check(digest(diag/"FROZEN.sha256")==digest(Path("FROZEN.sha256")) and
+          (diag/"RUN_IDS").read_text().splitlines()==[r.name for r in chrs],"diagnostics sources")
+    resources.append(joblog(diag))
+    tree(diag/"diagnostics","diagnostics")
+    metadata(diag,"checks/diagnostics","PASS.sha256")
     write(OUT/"resources.tsv",resources[0].keys(),resources)
     metadata(run,"merge","PASS.sha256")
     tree(run/"logs","merge/logs")

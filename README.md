@@ -1,6 +1,6 @@
 # TEBoundAudit
 
-**0.1.0a6 · NAU-RG 全基因组与 Col-0 Chr4 跨属只读审计**　植物高重复基因组已有 GFF3 编码边界的只读审计 CLI。输入为未屏蔽 DNA、基因模型、TE 注释、跨物种非 TE 宿主蛋白，以及可选的独立转录和结构域证据。所有结构建议均需人工复核。Phase 2C 对照覆盖 NAU-RG 全部九条染色体和 13 份 RNA-seq BAM。Tier 2 真实位点独立真值验证仍待开展。仓库尚未公开发布。
+**v0.1.0-rc1 · NAU-RG 全基因组与 Col-0 五条核染色体跨属只读审计**　植物高重复基因组已有 GFF3 编码边界的只读审计 CLI。输入为未屏蔽 DNA、基因模型、TE 注释、跨物种非 TE 宿主蛋白，以及可选的独立转录和结构域证据。所有结构建议均需人工复核。Phase 2C 对照覆盖 NAU-RG 全部九条染色体和 13 份 RNA-seq BAM。Tier 2 真实位点独立真值验证仍待开展。仓库尚未公开发布。
 
 - [Phase 0 数据和环境](docs/PHASE0.md)
 - [冻结设计](docs/PHASE1_DESIGN.md) · [运行参数](config/defaults.toml) · [82 列字典](docs/AUDIT_SCHEMA.tsv)
@@ -13,6 +13,14 @@
 
 - [v0.1.0a6 原接头安全复测](docs/A6_RESULTS.md) · [Phase 3 工具快检与备选方案](docs/PHASE3_PLAN.md)
 - [Phase 3A 冻结版跨属审计、EDTA 分类与风险位点](docs/PHASE3A_RESULTS.md)
+
+- [Phase 3B 五条核染色体审计、回归与复算](docs/PHASE3B_RESULTS.md)
+
+## v0.1.0-rc1 独立参考冲突保护
+
+本版将明确 MITE 纳入 TE 类别。请从 scan-loci 开始重跑旧版轨道。使用旧版配置、分母或缺少独立参考信息的证据无法复现 rc1 结果。
+
+当单个蛋白桥接的裂分候选同时可被不同的非桥接蛋白独立解释，且缺少合格转录桥接支持时，输出 `reference_chimera_or_split_conflict` 保护性弃权。每个独立参考只锚定一个成员，在该成员上的查询和模型 CDS 覆盖均至少 80%，一致性至少 60%，无移码和提前终止，无需投影两端完整。详见 triage 的 `independent_split_refs.tsv`，实际输出以 fix_id 和只读 GFF3 为准。该标志表示证据冲突，不能单独证明参考蛋白为嵌合体。
 
 ## v0.1.0a6 原接头保护
 
