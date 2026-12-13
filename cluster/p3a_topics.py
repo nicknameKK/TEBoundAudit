@@ -551,6 +551,35 @@ class Topics:
         return result,records
 
     def known_markers(self):
+        # A separate, predeclared lookup uses reference IDs only after predictions.
+        panel=Path(__file__).with_name("p3a_landmarks.tsv")
+        self.record(panel)
+        with panel.open(encoding="utf8") as handle:
+            loci={r["locus"]:r for r in csv.DictReader(handle,delimiter="\t")}
+        matches={}
+        with gzip.open(self.gff,"rt",encoding="utf8") as handle:
+            for line in handle:
+                if line.startswith("#"):
+                    continue
+                fields=line.rstrip().split("\t")
+                if len(fields)!=9 or fields[2].lower() not in ("gene","pseudogene","ncrna_gene"):
+                    continue
+                at={k:unquote(v) for kv in fields[8].split(";") if "=" in kv for k,v in [kv.split("=",1)]}
+                g=at.get("ID","")
+                stable=at.get("gene_id",g.removeprefix("gene:")).upper()
+                if stable not in loci:
+                    continue
+                check(stable not in matches,"duplicate landmark "+stable)
+                rec=self.gene_rows.get(g,{}) if fields[0]==SEQ else {}
+                matches[stable]=dict(**loci[stable],gff_id=g,seqid=fields[0],feature=fields[2],name=at.get("Name","."),
+                             start1=fields[3],end1=fields[4],strand=fields[6],
+                             scope=rec.get("scope","outside_chr4" if fields[0]!=SEQ else "not_gene_feature"),
+                             **{k:rec.get(k) for k in ("event_id","label","reason_code","own_guard",
+                                                        "event_protected","naive_10pct","fix_id")})
+        cols="symbol locus source gff_id seqid feature name start1 end1 strand scope event_id label reason_code own_guard event_protected naive_10pct fix_id".split()
+        table(self.out/"landmarks.tsv",[matches.get(k,dict(**r,scope="not_found_in_release")) for k,r in loci.items()],cols)
+        self.report["landmarks"]=dict(checked=len(loci),found=len(matches),unmatched=sorted(set(loci)-set(matches)),
+                                      chr4=[r["symbol"] for r in matches.values() if r["seqid"]==SEQ])
         rows = []
         for item in self.known:
             g = item["gff_id"]
