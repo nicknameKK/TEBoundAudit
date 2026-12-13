@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_p3qc
+#BSUB -n 2
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+set -eo pipefail
+umask 027
+cd "${LS_SUBCWD:?}"
+source "$HOME/anaconda3/etc/profile.d/conda.sh"
+conda activate "$HOME/anaconda3/envs/liftoff_lb"
+set -u
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src:$PWD" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+
+sha256sum --quiet -c config/A6_FREEZE.sha256 FROZEN.sha256
+
+home=/gss1/home/radishlab6014/workstation/TEBoundAudit/runs
+read -r p f < RUN_IDS
+read -r e h prior < "$home/$f/SOURCES"
+[[ "$prior" == "$p" ]]
+(cd "$home/$f"; sha256sum --quiet -c FULL_PASS.sha256 INPUT_LOCK.sha256; cd work/topics; sha256sum --quiet -c SHA256SUMS.txt)
+genes="$HOME/BrassiTrace/data/arabidopsis/TAIR10_EnsemblPlants63/Arabidopsis_thaliana.TAIR10.63.gff3.gz"
+python -u cluster/p3a_followup.py "$home/$f/work" "$genes" followup
+(cd followup; sha256sum *.tsv > SHA256SUMS.txt)
+python -u cluster/p3a_portable.py "$home/$p" "$home/$f" "$home/$e" review > collect.log 2>&1 || { tail -n 12 collect.log; exit 1; }
+(cd review; find . -type f ! -path ./SHA256SUMS.txt -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS.txt)
+python -u cluster/p3a_recheck.py review > RECHECK.json || { tail -c 800 RECHECK.json; exit 1; }
+sha256sum followup/SHA256SUMS.txt RECHECK.json RUN_IDS cluster/p3a_followup.py > PASS.sha256
