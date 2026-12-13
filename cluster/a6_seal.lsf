@@ -31,7 +31,10 @@ cp -r "$r"/{GATE,REVISION,genome,replay,comparison,PASS.sha256,REPLAY.sha256,FRO
 cp "$r/$b".{out,err} "$gate/$g".{out,err} review/logs/
 cp -r "$gate"/{REVISION,tests.log,regression,PASS.sha256,FROZEN.sha256} review/gate/
 cp "$old"/genome/B/{audit.tsv,proposed_fixes.gff3} review/prior/genome/B/
-cp "$old"/genome/PROPOSAL_REVIEW.tsv review/prior/genome/
+# The original review table was produced during sealing, after merging the B shards.
+sealed="$old.review.488599"
+(cd "$sealed"; echo 'e11bb0e6640b0afac720c11242ed036f9e3c336b03cf564d5330673c94272592  SHA256SUMS.txt' | sha256sum --quiet -c -; sha256sum --quiet -c SHA256SUMS.txt)
+cp "$sealed"/genome/PROPOSAL_REVIEW.tsv review/prior/genome/
 for c in Chr{1..9}; do
   (cd "$r/$c/B/result"; sha256sum --quiet -c SHA256SUMS.txt)
   mkdir -p "review/$c/B" "review/prior/$c/B/result"
