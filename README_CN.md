@@ -1,12 +1,21 @@
+<div align="center">
+
+<img src="docs/assets/banner.png" alt="TEBoundAudit — 植物基因与转座子边界伪影只读法医审计工具" width="100%" />
+
 # TEBoundAudit
 
 **面向高转座子植物与非模式真核基因组 GFF3 注释的 TE–基因编码边界伪影只读法医审计工具。**
 
-[English](README.md) | [简体中文](README_CN.md)
+[![CI](https://github.com/nicknameKK/TEBoundAudit/actions/workflows/ci.yml/badge.svg)](https://github.com/nicknameKK/TEBoundAudit/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/badge/version-0.1.0-2563eb.svg)](CHANGELOG.md)
+[![Python](https://img.shields.io/badge/python-3.11%E2%80%933.12-3776ab.svg)](pyproject.toml)
+[![Platform](https://img.shields.io/badge/platform-Linux-111827.svg)](#安装指南)
+[![License: MIT](https://img.shields.io/badge/license-MIT-16a34a.svg)](LICENSE)
+[![Read-Only](https://img.shields.io/badge/mode-read--only%20audit-0d9488.svg)](#核心工程原则与安全红线)
 
-[![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Release](https://img.shields.io/badge/version-0.1.0-orange.svg)](CHANGELOG.md)
+[English](README.md) · [为什么需要 TEBoundAudit？](#为什么需要-teboundaudit) · [一分钟示例](#一分钟快速示例纯合成-demo) · [命令行用法](#命令行用法) · [基准与全基因组实测](#基准验证与全基因组实测汇总) · [变更日志](CHANGELOG.md)
+
+</div>
 
 ---
 
@@ -81,8 +90,7 @@ scan-loci  ──▶  project  ──▶  refine  ──▶  audit-evidence  ─
 ### 源码安装
 
 ```bash
-# 将 <owner> 替换为实际仓库所有者。已有源码时可直接进入源码目录。
-git clone 'https://github.com/<owner>/TEBoundAudit.git'
+git clone https://github.com/nicknameKK/TEBoundAudit.git
 cd TEBoundAudit
 
 # 核心 CLI（仅依赖 Python 标准库）

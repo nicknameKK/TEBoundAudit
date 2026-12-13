@@ -1,4 +1,5 @@
-include README_CN.md CHANGELOG.md CITATION.cff
+include LICENSE README_CN.md CHANGELOG.md CITATION.cff
+include docs/assets/banner.png
 include config/*.sha256 config/*.toml
 recursive-include tests *.py
 recursive-include cluster *.py *.sh *.lsf *.tsv

@@ -1,12 +1,21 @@
+<div align="center">
+
+<img src="docs/assets/banner.png" alt="TEBoundAudit — Forensic Auditing of TE–Gene Coding Boundary Artifacts" width="100%" />
+
 # TEBoundAudit
 
 **Read-only forensic auditor for transposable element (TE)–gene coding boundary artifacts in plant and non-model eukaryotic GFF3 annotations.**
 
-[English](README.md) | [简体中文](README_CN.md)
+[![CI](https://github.com/nicknameKK/TEBoundAudit/actions/workflows/ci.yml/badge.svg)](https://github.com/nicknameKK/TEBoundAudit/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/badge/version-0.1.0-2563eb.svg)](CHANGELOG.md)
+[![Python](https://img.shields.io/badge/python-3.11%E2%80%933.12-3776ab.svg)](pyproject.toml)
+[![Platform](https://img.shields.io/badge/platform-Linux-111827.svg)](#installation)
+[![License: MIT](https://img.shields.io/badge/license-MIT-16a34a.svg)](LICENSE)
+[![Read-Only](https://img.shields.io/badge/mode-read--only%20audit-0d9488.svg)](#core-design-principles--safety-redlines)
 
-[![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Release](https://img.shields.io/badge/version-0.1.0-orange.svg)](CHANGELOG.md)
+[简体中文](README_CN.md) · [Why TEBoundAudit?](#why-teboundaudit) · [Quickstart](#quickstart-synthetic-demo) · [CLI Usage](#cli-usage) · [Benchmarks](#validation--empirical-summary) · [Changelog](CHANGELOG.md)
+
+</div>
 
 ---
 
@@ -81,8 +90,7 @@ scan-loci  ──▶  project  ──▶  refine  ──▶  audit-evidence  ─
 ### Install from Source
 
 ```bash
-# Replace <owner> with the repository owner, or start in an unpacked source tree.
-git clone 'https://github.com/<owner>/TEBoundAudit.git'
+git clone https://github.com/nicknameKK/TEBoundAudit.git
 cd TEBoundAudit
 
 # Core CLI (standard library only)

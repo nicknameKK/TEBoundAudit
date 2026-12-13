@@ -3,7 +3,9 @@ message: "If you use TEBoundAudit in your research, please cite the software ver
 type: software
 title: "TEBoundAudit"
 authors:
-  - name: "TEBoundAudit contributors"
+  - family-names: XIA
+    given-names: KAI
+repository-code: "https://github.com/nicknameKK/TEBoundAudit"
 version: "0.1.0"
 date-released: 2026-12-13
 license: MIT
