@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+#BSUB -J tebound_a6_gate
+#BSUB -n 12
+#BSUB -R span[hosts=1]
+#BSUB -o %J.out
+#BSUB -e %J.err
+#BSUB -q normal
+set -eo pipefail
+umask 027
+cd "${LS_SUBCWD:?}"
+source "$HOME/anaconda3/etc/profile.d/conda.sh"
+conda activate "$HOME/anaconda3/envs/liftoff_lb"
+set -u
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src:$PWD" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+
+[[ "$LSB_DJOB_NUMPROC" == 12 ]]
+sha256sum --quiet -c config/*FREEZE.sha256
+sha256sum src/teboundaudit/*.py config/defaults.toml docs/AUDIT_SCHEMA.tsv tests/*.py cluster/{a6_regress.py,a6_regress.sh,a6_gate.lsf} pyproject.toml > FROZEN.sha256
+python -m unittest discover -s tests -v > tests.log 2>&1 || { tail -50 tests.log; exit 1; }
+tail -4 tests.log
+bash cluster/a6_regress.sh
+cat regression/summary.tsv
+sha256sum tests.log FROZEN.sha256 regression/{summary.tsv,SHA256SUMS.txt} > PASS.sha256

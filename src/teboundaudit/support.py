@@ -83,6 +83,32 @@ def _introns(exons):
     return [(a[1], b[0]) for a, b in zip(exons, exons[1:])]
 
 
+def original_splice_checks(row, cfg):
+    """Compare each lost splice to the weakest required novel splice in THIS library."""
+    weakest = min(row["novel_reads"], default=0)
+    for (start, end), count in zip(row["replaced_junctions0"], row["original_reads"], strict=True):
+        if count < cfg["min_unique_reads_per_junction"]:
+            continue
+        ratio = count / (count + weakest)
+        yield dict(event_id=row["event_id"], sample=row["sample"], start0=start, end0=end,
+                   orig_reads=count, min_novel_reads=weakest, ratio=ratio,
+                   conflict=weakest == 0 or ratio >= cfg["min_alt_junction_ratio"])
+
+
+def sj_splice_rows(obj, hit, samples):
+    """Use canonical, uniquely mapped STAR counts only for junction competition."""
+    f = obj["f"]
+    key = f["seqid"], f["strand"]
+    old = {tuple(j) for m in obj["models"] for j in _introns(m["cds"])}
+    new = set(map(tuple, _introns(hit["cds"])))
+    lost, novel = sorted(old-new), sorted(new-old)
+    for name, sample in samples.items():
+        counts = sample.sj.get(key, {})
+        yield dict(event_id=f["event_id"], sample=name, replaced_junctions0=lost,
+                   original_reads=[counts.get(j,0) for j in lost],
+                   novel_reads=[counts.get(j,0) for j in novel])
+
+
 def splice_competition(counts, model_introns, draft_introns=(), draft_novel_introns=None,
                        local_introns=None, min_reads=3, min_fraction=.10, suspect_intervals=(),
                        skip_introns=(), locus_span=None):

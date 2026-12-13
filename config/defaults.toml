@@ -98,6 +98,8 @@ canonical = ["GT-AG"]
 min_unique_host_reads = 5
 min_unique_reads_per_junction = 3
 min_alt_junction_ratio = 0.10
+# Replaced model junctions use the same read floor and per-library ratio as competing junctions.
+original_splice_veto = true
 min_full_length_molecules = 2
 require_non_te_host_anchor = true
 weak_positive_veto = true

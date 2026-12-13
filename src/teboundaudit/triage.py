@@ -3,6 +3,7 @@ from urllib.parse import quote
 from contextlib import ExitStack
 from pathlib import Path
 from .draft import review
+from .support import Support, original_splice_checks, sj_splice_rows
 from .common import digest, load
 from .common import DATA, dump, gaps, length, intersect, readtsv, table
 
@@ -254,7 +255,7 @@ def recovery_candidate(obj,cfg):
     return None,None
 
 
-def annotate_review(obj,res,draft,handles,cfg):
+def annotate_review(obj,res,draft,handles,cfg,splice_rows=None,sj_samples=None):
     """Report RNA support independently of whether a protected GFF can be emitted."""
     res.update(split_subtype=None, draft_added_bp=None, draft_lost_bp=None,
                draft_added_te_bp=None, draft_added_te_intervals0=None,
@@ -278,6 +279,22 @@ def annotate_review(obj,res,draft,handles,cfg):
         conflicts.update(r["sample"] for r in rows if r["third_conflict_count"])
         if any("competing_original_splice" in r["limitations"] for r in rows):
             flags.append("competing_original_splice")
+        if obj["f"].get("recovery_candidate") in (SPLIT,TRUNC):
+            checks = [check for r in rows for check in original_splice_checks(r,cfg["transcript"])]
+            if sj_samples:
+                for r in sj_splice_rows(obj,candidate,sj_samples):
+                    checks.extend(original_splice_checks(r,cfg["transcript"]))
+            if splice_rows is not None:
+                splice_rows.extend(checks)
+            if checks:
+                flags.append("competing_original_splice")
+            if cfg["transcript"].get("original_splice_veto",True) and any(c["conflict"] for c in checks):
+                # A positive sample cannot override disagreement in another sample.
+                # Keep draft annotations as evidence even when a prior veto already applies.
+                write = False
+                flags.append("original_splice_veto")
+                res.update(label=ABSTAIN,reason_code="homology_transcript_conflict",
+                           mechanism_tag=None,protected=True,fix_id=None)
         if any(t["alt_reads"]>=cfg["transcript"]["min_unique_reads_per_junction"]
                and not t["conflict"] and t["scope"]=="third" for r in rows for t in r["third_junctions"]):
             flags.append("minor_third_splice")
@@ -310,22 +327,40 @@ def write_draft(f,hit,out,review_state="REVIEW_ONLY"):
     return prefix
 
 
+def independent_sj(inputs, bam_samples, prior, st):
+    """Use the original sample IDs and never sum SJ and BAM for one library."""
+    selected = []
+    for item in inputs:
+        name, sep, source = item.partition("=")
+        if not sep:
+            name, source = "default",name
+        if name in bam_samples:
+            continue
+        path = Path(source).resolve(strict=True)
+        st.record(path)
+        if prior.get(str(path)) != st.files[path]["sha256"]:
+            raise ValueError("Draft review requires the original STAR junction file")
+        selected.append(f"{name}={path}")
+    return selected
+
+
 def triage(args,st):
     data = st.previous(args.evidence,"evidence.json")
     fields = [r["field"] for r in readtsv(DATA/"docs/AUDIT_SCHEMA.tsv")]
     st.record(DATA/"docs/AUDIT_SCHEMA.tsv")
     output, trace, transcripts = [], [], []
     path = st.out/"proposed_fixes.gff3"
-    draft_rows = []
+    draft_rows, splice_rows = [], []
     with ExitStack() as stack:
         out = stack.enter_context(path.open("x"))
         handles = []
         config = load(Path(args.evidence)/"PARAMETERS.json")
-        bam_inputs = config.get("evidence_files",{}).get("bam",[])
+        sources = config.get("evidence_files",{})
+        bam_inputs = sources.get("bam",[])
+        prior = {r["path"]:r["sha256"] for r in readtsv(Path(args.evidence)/"INPUT_MANIFEST.tsv")}
         if getattr(args,"libraries",None) or bam_inputs:
             import pysam
             from .features import libraries
-            prior = {r["path"]:r["sha256"] for r in readtsv(Path(args.evidence)/"INPUT_MANIFEST.tsv")}
             if getattr(args,"libraries",None):
                 st.record(args.libraries)
                 if prior.get(str(Path(args.libraries).resolve())) != digest(args.libraries):
@@ -346,11 +381,20 @@ def triage(args,st):
                 if str(bam) not in prior:
                     raise ValueError("Unexpected draft review BAM")
                 handles.append((sample,stack.enter_context(pysam.AlignmentFile(str(bam),"rb",require_index=True)),mode))
+        sj = independent_sj(sources.get("sj",[]),{s for s,_,_ in handles},prior,st)
+        sj_samples = stack.enter_context(Support(st.cfg,sj=sj)).samples if sj else {}
         print("##gff-version 3",file=out)
         for obj in data:
             f = obj["f"]
+            start = len(transcripts)
             res,draft = decide(obj,st.cfg,transcripts)
-            writable,rows = annotate_review(obj,res,draft,handles,st.cfg)
+            writable,rows = annotate_review(obj,res,draft,handles,st.cfg,splice_rows,sj_samples)
+            if "original_splice_veto" in res["evidence_flags"]:
+                for t in transcripts[start:]:
+                    t.update(label=ABSTAIN,reason_code=res["reason_code"],mechanism_tag=None,
+                             protected=True,fix_id=None,draft_hit=None,
+                             evidence_flags=list(dict.fromkeys(t["evidence_flags"]+[
+                                 "competing_original_splice","original_splice_veto"])))
             draft_rows.extend(rows)
             if writable:
                 res["fix_id"] = write_draft(f,draft,out,res["draft_review"])
@@ -366,5 +410,7 @@ def triage(args,st):
     table(st.out/"decision_trace.tsv",trace)
     table(st.out/"transcript_decisions.tsv",transcripts)
     table(st.out/"draft_support.tsv",draft_rows)
+    table(st.out/"original_splice_conflicts.tsv",splice_rows,
+          ["event_id","sample","start0","end0","orig_reads","min_novel_reads","ratio","conflict"])
     table(st.out/"draft_review.tsv",[r for r in output if r.get("draft_review")],
           ["event_id","gene_ids","label","reason_code","fix_id","recovery_candidate","split_subtype","third_conflict_samples","evidence_flags"]+[k for k in fields if k.startswith("draft_")])

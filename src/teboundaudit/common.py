@@ -107,13 +107,19 @@ class Stage:
         self.record(path, folder / "PARAMETERS.json", folder / "SHA256SUMS.txt")
         prior = load(folder / "PARAMETERS.json")
         if prior["config_sha256"] != self.hash:
-            # Only unchanged raw scan/projection evidence may cross the a2/a3 boundary.
+            # a6 only changes final review. Require both a pinned upstream hash
+            # and full equality of every setting used to obtain the evidence.
             cfg = {**self.cfg, "transcript":dict(self.cfg["transcript"])}
-            cfg["transcript"].pop("min_alt_junction_ratio",None)
-            cfg["transcript"].pop("library_strand",None)
-            if (name not in ("scan.json","project.json") or
-                    prior["config_sha256"] != "a7111f238b41f271c8b3e1efeebf787d0958d6fee1df380a256b0d7af7999993"
-                    or cfg != prior.get("config")):
+            cfg["transcript"].pop("original_splice_veto",None)
+            allowed = ("scan.json","project.json")
+            if prior["config_sha256"] == "7d33eeac32ee4a504e0c0ef779507025341167d5d4259ff78fadb65b0d5a77e6":
+                allowed += ("evidence.json",)
+            elif prior["config_sha256"] == "a7111f238b41f271c8b3e1efeebf787d0958d6fee1df380a256b0d7af7999993":
+                cfg["transcript"].pop("min_alt_junction_ratio",None)
+                cfg["transcript"].pop("library_strand",None)
+            else:
+                allowed = ()
+            if name not in allowed or cfg != prior.get("config"):
                 raise ValueError("Upstream configuration does not match this stage")
             self.params.setdefault("compatible_inputs",{})[str(path)] = prior["config_sha256"]
         for line in (folder / "SHA256SUMS.txt").read_text().splitlines():
