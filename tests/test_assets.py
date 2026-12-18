@@ -55,6 +55,24 @@ class AssetsTests(unittest.TestCase):
             self.assertEqual(audit.record(copy, assets.RG, "STAR_SJ")["duplicate_of"], sj)
             self.assertEqual(audit.star[0][7], "/ref/LB.fa")
 
+    def test_star_index_path_with_spaces_and_relative_path(self):
+        with tempfile.TemporaryDirectory() as t, patch.object(assets, "HOME", Path(t)):
+            root = Path(t)
+            folder = root / "STAR index"
+            folder.mkdir()
+            (folder / "chrNameLength.txt").write_text("c1\t12\n")
+            log = root / "Log.out"
+            for quote in ("'", '"'):
+                with self.subTest(quote=quote):
+                    log.write_text(f"STAR --genomeDir relative\n--genomeDir {quote}{folder}{quote} --runThreadN 1\n")
+                    audit = assets.Inventory()
+                    audit.refs[assets.RG] = {"c1": 12}
+                    result = audit.star_info(root / "SJ.out.tab")
+                    self.assertEqual(result[:3], (assets.RG, log, folder))
+            log.write_text("genomeDir relative/index\n")
+            result = assets.Inventory().star_info(root / "SJ.out.tab")
+            self.assertEqual(result[0], "NO_STAR_LOG")
+
     def test_root_budget_does_not_consume_next_target(self):
         with tempfile.TemporaryDirectory() as t, patch.object(assets, "HOME", Path(t)):
             root = Path(t)

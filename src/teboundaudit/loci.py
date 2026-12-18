@@ -3,10 +3,12 @@ from bisect import bisect_left
 from collections import defaultdict
 import re
 from pathlib import Path
-from .common import (attrs, event_id, dump, table, fasta, open_text, union, length, intersect, gaps)
+from .common import (IO_BUFFER, attrs, event_id, dump, table, fasta, open_text, union, length, intersect, gaps)
 
 
 REJECT_COLUMNS = ["gene_id", "transcript_id", "seqid", "line_no", "feature", "reason_code", "detail"]
+OVERLAP_COLUMNS = ("event_id", "transcript_id", "repeat_id", "classification", "confirmed_te",
+                   "start0", "end0", "exon_bp", "cds_bp", "intron_bp")
 
 
 def _rejection(gid, tid, seq, line, kind, reason, detail):
@@ -260,6 +262,20 @@ def clusters(genes, rep, cfg):
         yield group
 
 
+def overlap_rows(event):
+    """Emit one row per transcript/repeat pair, including flanking repeats."""
+    for gene in event["genes"]:
+        for t in gene["transcripts"]:
+            blocks = (("exon_bp", t["exons"]), ("cds_bp", t["cds"]), ("intron_bp", gaps(t["exons"])))
+            for x, y, rid, cls, confirmed in event["repeats"]:
+                row = dict(event_id=event["event_id"], transcript_id=t["id"], repeat_id=rid,
+                           classification=cls, confirmed_te=confirmed, start0=x, end0=y)
+                for field, segments in blocks:
+                    # Each pair is two half-open intervals, with no union to compute.
+                    row[field] = [max(0, min(b, y) - max(a, x)) for a, b in segments]
+                yield row
+
+
 def scan(args, st):
     st.record(args.fasta, args.genes, args.te)
     refhash = st.files[Path(args.fasta).resolve()]["sha256"]
@@ -276,11 +292,9 @@ def scan(args, st):
         for t in g["transcripts"]:
             rejected.append(_rejection(g["id"], t["id"], g["seqid"], g["line_no"], "gene",
                                         reason, f"interval0={g['a']}-{g['b']}"))
-    events, windows, overlaps, mods, ns = [], [], [], [], []
+    events, windows, mods, ns = [], [], [], []
     seen = set()
-    for seq, dna in fasta(args.fasta):
-        if target is not None and seq != target:
-            continue
+    for seq, dna in fasta(args.fasta, seqid=target):
         if seq in seen or not dna:
             raise ValueError(f"Duplicate or empty contig {seq}")
         seen.add(seq)
@@ -325,12 +339,6 @@ def scan(args, st):
                     for t in g["transcripts"]:
                         mods.append(dict(event_id=eid,gene_id=g["id"],transcript_id=t["id"],cds=t["cds"],
                                          phases=t["phases"],exons=t["exons"],scope=t["scope"]))
-                        for x,y,rid,cls,valid in near:
-                            row = dict(event_id=eid,transcript_id=t["id"],repeat_id=rid,
-                                       classification=cls,confirmed_te=valid,start0=x,end0=y)
-                            for k,segments in [("exon",t["exons"]),("cds",t["cds"]),("intron",gaps(t["exons"]))]:
-                                row[k+"_bp"] = [length(intersect([s],[[x,y]])) for s in segments]
-                            overlaps.append(row)
                 windows.append(dict(**rec,offset=l,end=r))
                 events.append(dict(**rec, genes=group,offset=l,dna=dna[l:r],others=others,te=te,
                                    uncertain=uncertain, repeats=near))
@@ -346,8 +354,11 @@ def scan(args, st):
         raise ValueError("Duplicate event")
     dump(st.out/"scan.json", dict(events=events, species=args.species, genome_sha256=refhash))
     table(st.out/"events.tsv", [dict(list(w.items())[:-2]) for w in windows])
-    for name, rows in [("windows",windows),("models",mods),("te_overlaps",overlaps),("gaps",ns),("excluded",ignored)]:
+    # The legacy empty table contains only the event_id header.
+    table(st.out/"te_overlaps.tsv", (row for e in events for row in overlap_rows(e)),
+          OVERLAP_COLUMNS if events else ("event_id",))
+    for name, rows in [("windows",windows),("models",mods),("gaps",ns),("excluded",ignored)]:
         table(st.out/(name+".tsv"), rows)
-    with open(st.out/"windows.fa","w") as f:
+    with open(st.out/"windows.fa","w", buffering=IO_BUFFER) as f:
         for e in events:
             print(">"+e["event_id"],e["dna"],sep="\n",file=f)

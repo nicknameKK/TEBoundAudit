@@ -261,10 +261,18 @@ class Inventory:
                    path.resolve().with_name("Log.out")]
         for log in dict.fromkeys(choices):
             text = self.small(log, "star_log")
-            index = re.search(r"""(?:^|\s)(?:--)?genomeDir\s+["']?(/[^"'\s]+)""", text)
-            if not index:
+            # STAR logs may contain a quoted absolute path with spaces. Don't
+            # resolve a relative index against the inventory process's cwd.
+            indexes = re.finditer(
+                r"""(?:^|\s)(?:--)?genomeDir[ \t]+(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^"'\s]+))(?=\s|$)""",
+                text,
+            )
+            for index in indexes:
+                folder = Path(index[1] or index[2] or index[3])
+                if folder.is_absolute() and not folder.drive.startswith("\\\\"):
+                    break
+            else:
                 continue
-            folder = Path(index[1])
             fastqs = re.search(r"(?:^|\s)(?:--)?readFilesIn\s+([^\n]+?)(?:\s+--|\n|$)", text)
             sq = {}
             for line in self.small(folder/"chrNameLength.txt", "star_lengths").splitlines():

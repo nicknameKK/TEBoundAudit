@@ -14,7 +14,7 @@ import shutil
 from .common import (attrs, digest, encoded, event_id, gaps, intersect, length, load,
                      open_text, readtsv, seqpart, table, union)
 from .features import hits_for, projection_rows
-from .loci import REJECT_COLUMNS
+from .loci import OVERLAP_COLUMNS, REJECT_COLUMNS, overlap_rows
 from .reproject import comparison, eligible, rerun_windows
 
 
@@ -172,12 +172,8 @@ def scan_tables(child,runs,writers):
         for t in g["transcripts"]:
             writers["models"](dict(event_id=child["event_id"],gene_id=g["id"],transcript_id=t["id"],
                                    cds=t["cds"],phases=t["phases"],exons=t["exons"],scope=t["scope"]))
-            for a,b,rid,cls,confirmed in child["repeats"]:
-                row = dict(event_id=child["event_id"],transcript_id=t["id"],repeat_id=rid,
-                           classification=cls,confirmed_te=confirmed,start0=a,end0=b)
-                for key,blocks in (("exon",t["exons"]),("cds",t["cds"]),("intron",gaps(t["exons"]))):
-                    row[key+"_bp"] = [length(intersect([seg],[[a,b]])) for seg in blocks]
-                writers["te_overlaps"](row)
+    for row in overlap_rows(child):
+        writers["te_overlaps"](row)
 
 
 def writer(stack,out,name,fields):
@@ -271,8 +267,7 @@ def refine(args,st):
         "events":EVENT_FIELDS, "windows":(*EVENT_FIELDS,"offset","end"),
         "edges":EDGE_FIELDS,"gaps":("event_id","start0","end0"),
         "models":("event_id","gene_id","transcript_id","cds","phases","exons","scope"),
-        "te_overlaps":("event_id","transcript_id","repeat_id","classification","confirmed_te",
-                       "start0","end0","exon_bp","cds_bp","intron_bp"),
+        "te_overlaps":OVERLAP_COLUMNS,
         "hit_lineage":("parent_event_id","event_id","parent_hit_id","hit_id","ref","state","start0",
                        "end0","parent_offset0","child_offset0"),
         "lineage":("parent_event_id","event_id","parent_gene_ids","gene_ids","seqid","strand",

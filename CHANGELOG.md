@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### 2026-12-18
+
+- With `scan-loci --seqid`, assemble only the requested FASTA record. The scanner still reads the file through the last record to detect duplicate target IDs.
+- Stream JSON output and transcript–repeat overlap rows. Both `scan-loci` and `refine` use the same half-open interval calculations.
+- Recognize local Windows paths and quoted paths with spaces when reading STAR index locations in the inventory helper.
+
+All 165 unit tests passed on Linux. The bundled replay and a live miniprot run passed all eight synthetic checks and produced identical `audit.tsv` files.
+
 ## 0.1.0 — 2026-12-13
 
 This release preserves the seven labels, numerical thresholds, decision rules,

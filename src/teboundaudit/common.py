@@ -12,6 +12,8 @@ import tomllib
 from urllib.parse import unquote
 
 _package = Path(__file__).resolve().parent
+# Keep ordinary file buffers independent of the shared filesystem's block size.
+IO_BUFFER = 256 * 1024
 # Wheels carry the two resources beside the Python modules. A source checkout
 # uses the same files directly, without resolving against the caller's cwd.
 DATA = _package
@@ -20,7 +22,7 @@ if _package.parent.name == "src" and not (_package / "config/defaults.toml").is_
 
 
 def digest(path):
-    with open(path, "rb") as f:
+    with open(path, "rb", buffering=IO_BUFFER) as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
@@ -41,45 +43,55 @@ def encoded(v):
 
 
 def dump(path, data):
-    Path(path).write_text(json.dumps(data, indent=2, ensure_ascii=False, default=str) + "\n", encoding="utf8")
+    # scan.json can contain a whole genome's worth of overlapping windows.
+    with open(path, "w", encoding="utf8", buffering=IO_BUFFER) as f:
+        json.dump(data, f, indent=2, ensure_ascii=False, default=str)
+        f.write("\n")
 
 
 def load(path):
-    return json.loads(Path(path).read_text(encoding="utf8"))
+    with open(path, encoding="utf8", buffering=IO_BUFFER) as f:
+        return json.load(f)
 
 
 def table(path, rows, columns=None):
-    rows = list(rows)
-    fields = columns or list(dict.fromkeys(k for r in rows for k in r))
-    with open(path, "w", encoding="utf8", newline="") as f:
+    if not columns:
+        rows = list(rows)
+        columns = list(dict.fromkeys(k for r in rows for k in r))
+    with open(path, "w", encoding="utf8", newline="", buffering=IO_BUFFER) as f:
         w = csv.writer(f, delimiter="\t", lineterminator="\n")
-        w.writerow(fields or ["event_id"])
+        w.writerow(columns or ["event_id"])
         for r in rows:
-            w.writerow([encoded(r.get(k)) for k in fields])
+            w.writerow([encoded(r.get(k)) for k in columns])
 
 
 def readtsv(path):
-    with open(path, encoding="utf8", newline="") as f:
+    with open(path, encoding="utf8", newline="", buffering=IO_BUFFER) as f:
         yield from csv.DictReader(f, delimiter="\t")
 
 
 def open_text(path):
-    return (gzip.open if str(path).endswith(".gz") else open)(path, "rt", encoding="utf8")
+    if str(path).endswith(".gz"):
+        return gzip.open(path, "rt", encoding="utf8")
+    return open(path, "rt", encoding="utf8", buffering=IO_BUFFER)
 
 
-def fasta(path):
+def fasta(path, seqid=None):
+    """Read to EOF for duplicate detection, buffering only matching records."""
     with open_text(path) as fh:
-        name, parts = None, []
+        name, parts = None, None
         for line in fh:
             if line.startswith(">"):
-                if name is not None:
+                if parts is not None:
                     yield name, "".join(parts).upper()
-                name, parts = line[1:].split()[0], []
-            elif line.strip():
-                if name is None:
-                    raise ValueError(f"Missing FASTA header in {path}")
-                parts.append(line.strip())
-        if name is not None:
+                name = line[1:].split()[0]
+                parts = [] if seqid is None or name == seqid else None
+            elif parts is not None:
+                if bases := line.strip():
+                    parts.append(bases)
+            elif name is None and line.strip():
+                raise ValueError(f"Missing FASTA header in {path}")
+        if parts is not None:
             yield name, "".join(parts).upper()
 
 
@@ -87,7 +99,8 @@ class Stage:
     def __init__(self, args):
         self.out = Path(args.out).resolve()
         self.cfg_path = Path(args.config).resolve()
-        self.cfg = tomllib.loads(self.cfg_path.read_text(encoding="utf-8"))
+        with self.cfg_path.open("rb", buffering=IO_BUFFER) as config:
+            self.cfg = tomllib.load(config)
         self.hash = digest(self.cfg_path)
         self.params = dict(argv=sys.argv, options=vars(args), started=time.time(), config=self.cfg,
                            config_sha256=self.hash, commands=[], job_id=os.getenv("LSB_JOBID"),
@@ -134,7 +147,7 @@ class Stage:
         return load(path)
 
     def log(self, state):
-        with open(self.out / "run.log", "a") as f:
+        with open(self.out / "run.log", "a", buffering=IO_BUFFER) as f:
             print(time.time(), state, file=f)
         dump(self.out / "PARAMETERS.json", self.params)
         table(self.out / "INPUT_MANIFEST.tsv", self.files.values())
@@ -147,7 +160,9 @@ class Stage:
 
 def checksums(out):
     paths = sorted(p for p in out.rglob("*") if p.is_file() and p != out / "SHA256SUMS.txt")
-    (out / "SHA256SUMS.txt").write_text("".join(f"{digest(p)}  {p.relative_to(out)}\n" for p in paths))
+    lines = "".join(f"{digest(p)}  {p.relative_to(out)}\n" for p in paths)
+    with (out / "SHA256SUMS.txt").open("w", buffering=IO_BUFFER) as f:
+        f.write(lines)
 
 
 def attrs(s):

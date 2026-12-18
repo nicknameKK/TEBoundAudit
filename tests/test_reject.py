@@ -1,11 +1,13 @@
 """Regression tests for local GFF rejections and chromosome-scoped scans."""
+import gzip
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 
-from teboundaudit.common import DATA, Stage, digest, event_id, load, readtsv
-from teboundaudit.loci import REJECT_COLUMNS, models, scan
+from teboundaudit.common import DATA, Stage, digest, event_id, fasta, load, readtsv, table
+from teboundaudit.loci import OVERLAP_COLUMNS, REJECT_COLUMNS, models, overlap_rows, scan
 
 
 def line(feature, data, start=1, end=90, phase=".", strand="+", seq="Chr1"):
@@ -97,22 +99,72 @@ class RejectModelTests(unittest.TestCase):
         self.assertEqual({r["reason_code"] for r in rows}, set(broken))
         self.assertTrue(all(r["gene_id"] == "g1" and r["line_no"] > 4 for r in rows))
 
-    def run_scan(self, genes, target, directory):
+    def run_scan(self, genes, target, directory, genome=None):
         args = SimpleNamespace(config=DATA/"config/defaults.toml", out=self.base/directory,
                                seqid=target, sample="S", species="Raphanus sativus", assembly="test",
                                genes=self.file("input.gff3", genes),
                                te=self.file("te.out", " 70 0 0 0 Chr1 9 40 (0) C a DNA/MULE\n"
                                                       " 70 0 0 0 Chr2 1 41 (0) + b LTR/Gypsy\n"),
-                               fasta=self.file("genome.fa", ">Chr1\n"+"A"*100+"\n>Chr2\n"+"T"*110+"\n"))
+                               fasta=self.file("genome.fa", genome or ">Chr1\n"+"A"*100+"\n>Chr2\n"+"T"*110+"\n"))
         st = Stage(args)
         scan(args, st)
         st.finish()
         return args
 
+    def test_fasta_filter_reads_exact_records_through_eof(self):
+        path = self.base/"genome.fa.gz"
+        with gzip.open(path, "wt") as f:
+            f.write(">Chr10\naaa\n>Chr1 first\nac\n \n tG \n>Chr2\n>Chr1 second\ng\n")
+        self.assertEqual(list(fasta(path, "Chr1")), [("Chr1", "ACTG"), ("Chr1", "G")])
+        self.assertEqual(list(fasta(path)), [("Chr10", "AAA"), ("Chr1", "ACTG"),
+                                             ("Chr2", ""), ("Chr1", "G")])
+        invalid = self.file("bad.fa", " \nac\n>Chr1\na\n")
+        with self.assertRaisesRegex(ValueError, "Missing FASTA header"):
+            list(fasta(invalid, "Chr1"))
+
+    def test_scoped_scan_rejects_empty_duplicate_and_missing_target(self):
+        one = ">Chr1\n"+"T"*100+"\n"
+        for case, genome, msg in [
+            ("empty", ">Chr1\n>Chr10\nAA\n", "Duplicate or empty"),
+            ("duplicate", one+">Chr2\nA\n"+one, "Duplicate or empty"),
+            ("missing", ">Chr10\nTT\n", "Requested seqid absent"),
+        ]:
+            with self.subTest(case=case), self.assertRaisesRegex(ValueError, msg):
+                self.run_scan(valid(), "Chr1", case, genome)
+
+    def test_overlap_bytes_and_half_open_edges(self):
+        tx = dict(id="t", exons=[[10,20],[30,37]], cds=[[12,20],[30,35]])
+        e = dict(event_id="E", genes=[dict(transcripts=[tx])],
+                 repeats=[[2,10,"r1","LTR",True], [18,36,"r2","DNA?",False],
+                          [20,30,"r3","LTR",True], [30,38,"r4","LTR",True]])
+        path = self.base/"overlaps.tsv"
+        table(path, overlap_rows(e), OVERLAP_COLUMNS)
+        self.assertEqual(path.read_bytes(), (
+            b"event_id\ttranscript_id\trepeat_id\tclassification\tconfirmed_te\tstart0\tend0\texon_bp\tcds_bp\tintron_bp\n"
+            b"E\tt\tr1\tLTR\ttrue\t2\t10\t[0,0]\t[0,0]\t[0]\n"
+            b"E\tt\tr2\tDNA?\tfalse\t18\t36\t[2,6]\t[2,5]\t[10]\n"
+            b"E\tt\tr3\tLTR\ttrue\t20\t30\t[0,0]\t[0,0]\t[10]\n"
+            b"E\tt\tr4\tLTR\ttrue\t30\t38\t[0,7]\t[0,5]\t[0]\n"))
+        args = self.run_scan("", "Chr1", "no_events")
+        self.assertEqual((args.out/"te_overlaps.tsv").read_bytes(), b"event_id\n")
+
+    def test_explicit_columns_write_before_reading_next_row(self):
+        def rows():
+            row = {"id": 1}
+            yield row
+            row["id"] = 2
+            yield row
+        path = self.base/"rows.tsv"
+        table(path, rows(), ["id"])
+        self.assertEqual(path.read_bytes(), b"id\n1\n2\n")
+
     def test_seqid_scope_and_hash_keep_non_target_out(self):
         data = valid() + valid("Chr2", "2") + line("CDS", "Parent=t2", 5, 14, "bad", seq="Chr2")
         args = self.run_scan(data, "Chr1", "scoped")
         obj = load(args.out/"scan.json")
+        self.assertEqual((args.out/"scan.json").read_text(encoding="utf8"),
+                         json.dumps(obj, indent=2, ensure_ascii=False) + "\n")
+        self.assertEqual(list(readtsv(args.out/"te_overlaps.tsv"))[0]["cds_bp"], "[32]")
         self.assertEqual(obj["genome_sha256"], digest(args.fasta))
         self.assertEqual([r["event_id"] for r in obj["events"]],
                          [event_id(digest(args.fasta), "Chr1", "+", [["g1",0,90]])])
